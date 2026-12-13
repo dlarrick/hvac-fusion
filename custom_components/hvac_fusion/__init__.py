@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.components.climate import HVACAction, HVACMode
 from homeassistant.const import (
     CONF_ENTITY_ID,
     CONF_ID,
     CONF_NAME,
     CONF_UNIQUE_ID,
+    ENTITY_MATCH_ALL,
     EVENT_HOMEASSISTANT_STARTED,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     Platform,
 )
 from homeassistant.core import (
@@ -25,9 +29,12 @@ from homeassistant.core import (
 )
 from homeassistant.helpers import discovery
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service import async_extract_entity_ids
+from homeassistant.util import dt as dt_util
 
 from hvac_crossover import (
     AtmosphericBoilerProducer,
+    BoilerResetMode,
     ComfortRange,
     CoordinatorConfig,
     DualFuelCoordinator,
@@ -35,12 +42,15 @@ from hvac_crossover import (
     FuelType,
     FurnaceProducer,
     FurnaceRegister,
+    HvacAction,
     HvacMode,
+    HydronicElement,
     HydronicEmitter,
     InverterHeatPumpProducer,
     MiniSplitHead,
     ModulatingBoilerProducer,
     ProducerProfileFactory,
+    RecoveryMode,
     SharedBoilerRole,
     Space,
     SpaceCondition,
@@ -54,6 +64,10 @@ from .const import (
     CONF_CEILING_HEIGHT,
     CONF_CONTROL_ENABLED,
     CONF_CYCLING_BAND,
+    CONF_DEMAND_RAMP_BASE_TEMP_F,
+    CONF_DEMAND_RAMP_MAX_TEMP_F,
+    CONF_DEMAND_RAMP_RATE_F_PER_MIN,
+    CONF_DESIGN_GPM,
     CONF_ELECTRIC_COST_PER_KWH,
     CONF_ELECTRIC_RATE_SENSOR,
     CONF_EMITTERS,
@@ -64,7 +78,9 @@ from .const import (
     CONF_GAS_COST_PER_THERM,
     CONF_GAS_RATE_SENSOR,
     CONF_HAS_OUTDOOR_RESET,
+    CONF_HYDRONIC_ELEMENTS,
     CONF_HYDRONIC_TYPE,
+    CONF_LOAD_FACTOR,
     CONF_MIN_FIRE_BTU,
     CONF_NOMINAL_BTU,
     CONF_OFFSET,
@@ -81,6 +97,7 @@ from .const import (
     CONF_PROPANE_COST_PER_GAL,
     CONF_PROPANE_RATE_SENSOR,
     CONF_RATED_AFUE,
+    CONF_RESET_MODE,
     CONF_SHARED_BOILER_ROLE,
     CONF_SOLAR_EXPORT_ENTITY,
     CONF_SPACES,
@@ -90,19 +107,43 @@ from .const import (
     CONF_TYPE,
     CONF_WINDOW_SENSOR,
     CONF_ZONE_ID,
+    DEFAULT_BOILER_PRIMARY_FLOW_GPM,
     DEFAULT_COOL_TO,
     DEFAULT_CYCLING_BAND,
+    DEFAULT_DEMAND_RAMP_BASE_TEMP_F,
+    DEFAULT_DEMAND_RAMP_MAX_TEMP_F,
+    DEFAULT_DEMAND_RAMP_RATE_F_PER_MIN,
     DEFAULT_ENVELOPE_SCORE,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
     DEFAULT_HEAT_TO,
     DEFAULT_PROFILES_BASE_URL,
+    DEFAULT_RAPID_RECOVERY_DURATION_MINUTES,
     DEFAULT_THERMAL_MASS,
     DOMAIN,
     PROFILE_REVALIDATE_INTERVAL_SECONDS,
+    DispatchEfficiencyStatus,
+    EmitterConfigType,
 )
 from .profile_store import async_ensure_profiles, resolve_profile_path
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _safe_float(val: Any, default: float | None, label: str) -> float | None:
+    """Safely coerce a config value to float, logging a warning on malformed input."""
+    if val is None:
+        return default
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        _LOGGER.warning(
+            "Invalid numeric value for %s (%r); using default %s",
+            label,
+            val,
+            default,
+        )
+        return default
+
 
 PLATFORMS = [Platform.CLIMATE, Platform.SENSOR]
 
@@ -238,22 +279,34 @@ class HvacFusionManager:
         self._schedule_locks: dict[str, float] = {}
         self._dynamic_schedule_unsubs: dict[str, Any] = {}
 
-        self.cost_estimates: dict[str, float | None] = {
+        self.cost_estimates: dict[str, Any] = {
             "chosen_cost_per_hr": None,
+            "optimal_cost_per_hr": None,
+            "comfort_overhead_cost_per_hr": None,
             "fossil_fuel_baseline_cost_per_hr": None,
             "heat_pump_baseline_cost_per_hr": None,
             "savings_vs_fossil_fuel_per_hr": None,
             "savings_vs_heat_pump_per_hr": None,
+            "gross_savings_vs_fossil_fuel_per_hr": None,
+            "gross_savings_vs_heat_pump_per_hr": None,
             "total_heat_loss_btu_per_hr": None,
+            "dispatch_status": DispatchEfficiencyStatus.OPTIMIZED.value,
+            "dispatch_overhead_reason": None,
         }
         self.cumulative_estimated_cost: float = 0.0
+        self.cumulative_optimal_heating_cost: float = 0.0
+        self.cumulative_comfort_overhead_cost: float = 0.0
         self.cumulative_fossil_fuel_baseline_cost: float = 0.0
         self.cumulative_heat_pump_baseline_cost: float = 0.0
         self.cumulative_savings_vs_fossil_fuel: float = 0.0
         self.cumulative_savings_vs_heat_pump: float = 0.0
+        self.cumulative_gross_savings_vs_fossil_fuel: float = 0.0
+        self.cumulative_gross_savings_vs_heat_pump: float = 0.0
         self._last_cost_eval_utc: datetime | None = None
         self._space_mass_temps: dict[str, float] = {}
         self._last_profile_check: datetime | None = None
+        self._boiler_call_start_utc: dict[str, datetime] = {}
+        self._boiler_phys_seen: set[str] = set()
 
     @property
     def spaces_config(self) -> list[dict[str, Any]]:
@@ -344,6 +397,18 @@ class HvacFusionManager:
         return boilers[0] if boilers else None
 
     @property
+    def estimated_boiler_supply_temp_f(self) -> float | None:
+        """Estimated supply water temperature for the primary boiler."""
+        if self.last_plan:
+            diag = self.last_plan.diagnostics
+            if diag and getattr(diag, "boiler_supply_temps", None):
+                primary = self.primary_boiler
+                if primary and primary.id in diag.boiler_supply_temps:
+                    return diag.boiler_supply_temps[primary.id]
+                return next(iter(diag.boiler_supply_temps.values()))
+        return None
+
+    @property
     def estimated_boiler_return_temp_f(self) -> float | None:
         """Estimated return water temperature for the primary boiler."""
         if self.last_plan:
@@ -375,8 +440,10 @@ class HvacFusionManager:
             if diag and diag.boiler_condensing_states:
                 primary = self.primary_boiler
                 if primary and primary.id in diag.boiler_condensing_states:
-                    return diag.boiler_condensing_states[primary.id]
-                return next(iter(diag.boiler_condensing_states.values()))
+                    raw = diag.boiler_condensing_states[primary.id]
+                else:
+                    raw = next(iter(diag.boiler_condensing_states.values()))
+                return raw.value if hasattr(raw, "value") else str(raw)
         return None
 
     @property
@@ -393,6 +460,17 @@ class HvacFusionManager:
         ]
         return hps[0] if hps else None
 
+    def _has_valid_fuel_tariff(self, boiler: Any) -> bool:
+        """Verify electricity and fuel tariffs are positive for the boiler's fuel type."""
+        if not self.tariffs or self.tariffs.elec_cost_per_kwh <= 0:
+            return False
+        fuel_type = getattr(boiler, "fuel_type", FuelType.NATURAL_GAS)
+        if fuel_type == FuelType.PROPANE:
+            return self.tariffs.propane_cost_per_gal > 0
+        if fuel_type == FuelType.OIL:
+            return self.tariffs.oil_cost_per_gal > 0
+        return self.tariffs.gas_cost_per_therm > 0
+
     @property
     def break_even_cop(self) -> float | None:
         """Derives critical break-even COP where Cost_HP ($/MMBtu) == Cost_Boiler ($/MMBtu)."""
@@ -400,19 +478,21 @@ class HvacFusionManager:
         if not boiler or not self.coordinator:
             return None
         self.tariffs = self.get_current_tariffs()
-        if not self.tariffs:
-            return None
-        from hvac_crossover import FuelType
-
-        fuel_type = getattr(boiler, "fuel_type", FuelType.NATURAL_GAS)
-        if self.tariffs.elec_cost_per_kwh <= 0:
-            return None
-        if fuel_type == FuelType.PROPANE and self.tariffs.propane_cost_per_gal <= 0:
-            return None
-        if fuel_type != FuelType.PROPANE and self.tariffs.gas_cost_per_therm <= 0:
+        if not self._has_valid_fuel_tariff(boiler):
             return None
         try:
             cop = self.coordinator.economics.compute_crossover_cop(self.tariffs, boiler)
+            # Adjust from static rated AFUE to live estimated in-situ boiler efficiency
+            # when available so COP* matches instantaneous producer telemetry.
+            rated_afue = getattr(boiler, "rated_afue", None)
+            live_eff = self.estimated_boiler_efficiency
+            if (
+                isinstance(live_eff, (int, float))
+                and live_eff > 0
+                and isinstance(rated_afue, (int, float))
+                and rated_afue > 0
+            ):
+                cop = cop * (float(live_eff) / float(rated_afue))
             return round(cop, 2)
         except (ValueError, TypeError, ZeroDivisionError, AttributeError) as err:
             _LOGGER.debug("Could not compute break-even COP: %s", err)
@@ -426,16 +506,7 @@ class HvacFusionManager:
         if not boiler or not hp or not self.coordinator:
             return None
         self.tariffs = self.get_current_tariffs()
-        if not self.tariffs:
-            return None
-        from hvac_crossover import FuelType
-
-        fuel_type = getattr(boiler, "fuel_type", FuelType.NATURAL_GAS)
-        if self.tariffs.elec_cost_per_kwh <= 0:
-            return None
-        if fuel_type == FuelType.PROPANE and self.tariffs.propane_cost_per_gal <= 0:
-            return None
-        if fuel_type != FuelType.PROPANE and self.tariffs.gas_cost_per_therm <= 0:
+        if not self._has_valid_fuel_tariff(boiler):
             return None
         if (
             self.last_plan
@@ -472,7 +543,7 @@ class HvacFusionManager:
 
     async def _async_refresh_profiles(self, force: bool = False) -> bool:
         """Ensure configured remote profiles are downloaded and periodically revalidated."""
-        now_utc = datetime.now(UTC)
+        now_utc = dt_util.utcnow()
         if (
             not force
             and self._last_profile_check is not None
@@ -497,6 +568,189 @@ class HvacFusionManager:
         self.topology = await self.hass.async_add_executor_job(self._build_topology)
         self.tariffs = self.get_current_tariffs()
         self.coordinator = DualFuelCoordinator(self.topology, CoordinatorConfig())
+
+    def _configure_modulating_boiler(
+        self, prod: ModulatingBoilerProducer, p_conf: dict[str, Any]
+    ) -> None:
+        """Apply boiler reset mode, ramp settings, and primary flow defaults."""
+        primary_gpm = _safe_float(
+            p_conf.get(CONF_PRIMARY_FLOW_GPM),
+            DEFAULT_BOILER_PRIMARY_FLOW_GPM,
+            f"{prod.id}.{CONF_PRIMARY_FLOW_GPM}",
+        )
+        prod.primary_flow_gpm = (
+            primary_gpm
+            if primary_gpm is not None and primary_gpm > 0
+            else DEFAULT_BOILER_PRIMARY_FLOW_GPM
+        )
+
+        if p_conf.get(CONF_RESET_MODE) is not None:
+            raw_mode = str(p_conf[CONF_RESET_MODE]).lower()
+            try:
+                prod.reset_mode = BoilerResetMode(raw_mode)
+            except ValueError:
+                _LOGGER.warning(
+                    "Invalid reset_mode %r for boiler %s; falling back to %s",
+                    raw_mode,
+                    prod.id,
+                    BoilerResetMode.DEMAND_RAMP.value,
+                )
+                prod.reset_mode = BoilerResetMode.DEMAND_RAMP
+            prod.has_outdoor_reset = prod.reset_mode == BoilerResetMode.OUTDOOR_RESET
+        elif bool(p_conf.get(CONF_HAS_OUTDOOR_RESET, False)):
+            prod.has_outdoor_reset = True
+            prod.reset_mode = BoilerResetMode.OUTDOOR_RESET
+        else:
+            # Experimental prototype default (Alta 150 demand-based continuous ramp)
+            prod.has_outdoor_reset = False
+            prod.reset_mode = BoilerResetMode.DEMAND_RAMP
+
+        base_temp = _safe_float(
+            p_conf.get(CONF_DEMAND_RAMP_BASE_TEMP_F),
+            DEFAULT_DEMAND_RAMP_BASE_TEMP_F,
+            f"{prod.id}.{CONF_DEMAND_RAMP_BASE_TEMP_F}",
+        )
+        ramp_rate = _safe_float(
+            p_conf.get(CONF_DEMAND_RAMP_RATE_F_PER_MIN),
+            DEFAULT_DEMAND_RAMP_RATE_F_PER_MIN,
+            f"{prod.id}.{CONF_DEMAND_RAMP_RATE_F_PER_MIN}",
+        )
+        max_temp = _safe_float(
+            p_conf.get(CONF_DEMAND_RAMP_MAX_TEMP_F),
+            DEFAULT_DEMAND_RAMP_MAX_TEMP_F,
+            f"{prod.id}.{CONF_DEMAND_RAMP_MAX_TEMP_F}",
+        )
+        prod.demand_ramp_base_temp_f = (
+            base_temp if base_temp is not None else DEFAULT_DEMAND_RAMP_BASE_TEMP_F
+        )
+        prod.demand_ramp_rate_f_per_min = (
+            ramp_rate if ramp_rate is not None else DEFAULT_DEMAND_RAMP_RATE_F_PER_MIN
+        )
+        prod.demand_ramp_max_temp_f = (
+            max_temp if max_temp is not None else DEFAULT_DEMAND_RAMP_MAX_TEMP_F
+        )
+
+    @staticmethod
+    def _resolve_hydronic_elements_and_gpm(
+        e_conf: dict[str, Any],
+        zone_id: str,
+        emitter_type_enum: EmitterType,
+        shared_role: SharedBoilerRole = SharedBoilerRole.INDEPENDENT,
+    ) -> tuple[tuple[HydronicElement, ...], float | None]:
+        """
+        Resolve passive hydronic sub-elements and zone design flow rate.
+        Uses explicit `hydronic_elements` if configured, otherwise supplies experimental
+        Victorian prototype defaults for fin-tube zones (see Generalization Roadmap).
+
+        For shared zones, radiation belongs to the physical zone loop (owned by PRIMARY),
+        so SECONDARY spaces receive empty `elements=()` to avoid duplicating loop radiation.
+        """
+        explicit_gpm = _safe_float(
+            e_conf.get(CONF_DESIGN_GPM),
+            None,
+            f"{zone_id}.{CONF_DESIGN_GPM}",
+        )
+        if explicit_gpm is not None and explicit_gpm <= 0:
+            _LOGGER.warning(
+                "Non-positive design_gpm (%s) for zone %s; ignoring",
+                explicit_gpm,
+                zone_id,
+            )
+            explicit_gpm = None
+
+        raw_elements = e_conf.get(CONF_HYDRONIC_ELEMENTS)
+        if isinstance(raw_elements, list) and raw_elements:
+            parsed: list[HydronicElement] = []
+            for idx, el in enumerate(raw_elements):
+                if not isinstance(el, dict):
+                    continue
+                et_str = str(
+                    el.get("emitter_type") or EmitterType.FIN_TUBE_BASEBOARD.value
+                ).lower()
+                try:
+                    et = EmitterType(et_str)
+                except ValueError:
+                    _LOGGER.warning(
+                        "Invalid hydronic element emitter_type %r in zone %s[%d]; "
+                        "falling back to %s",
+                        et_str,
+                        zone_id,
+                        idx,
+                        EmitterType.FIN_TUBE_BASEBOARD.value,
+                    )
+                    et = EmitterType.FIN_TUBE_BASEBOARD
+                fan_factor = _safe_float(
+                    el.get("fan_speed_factor"),
+                    1.0,
+                    f"{zone_id}.elements[{idx}].fan_speed_factor",
+                )
+                parsed.append(
+                    HydronicElement(
+                        emitter_type=et,
+                        length_ft=_safe_float(
+                            el.get("length_ft"),
+                            None,
+                            f"{zone_id}.elements[{idx}].length_ft",
+                        ),
+                        rated_btu_at_180f=_safe_float(
+                            el.get("rated_btu_at_180f"),
+                            None,
+                            f"{zone_id}.elements[{idx}].rated_btu_at_180f",
+                        ),
+                        fan_speed_factor=fan_factor if fan_factor is not None else 1.0,
+                        aquastat_cutin_f=_safe_float(
+                            el.get("aquastat_cutin_f"),
+                            None,
+                            f"{zone_id}.elements[{idx}].aquastat_cutin_f",
+                        ),
+                        exponent=_safe_float(
+                            el.get("exponent"),
+                            None,
+                            f"{zone_id}.elements[{idx}].exponent",
+                        ),
+                    )
+                )
+            return tuple(parsed), explicit_gpm
+
+        if (
+            emitter_type_enum != EmitterType.FIN_TUBE_BASEBOARD
+            or shared_role == SharedBoilerRole.SECONDARY
+        ):
+            return (), explicit_gpm
+
+        # Experimental prototype defaults tuned to the Victorian home:
+        # - z1 (1st floor): ~31 ft fin-tube + Beacon Morris K120 & K84 (low fan 0.85, 110°F aquastat), UPS15-58FC III (~4.2 GPM)
+        # - z2 (2nd floor): ~46 ft fin-tube, UPS15-58FC II (~3.3 GPM)
+        # - other zones (e.g. z3 Loft): ~46 ft fin-tube, UPS15-58FC III (~4.0 GPM)
+        if zone_id == "z1":
+            return (
+                HydronicElement(
+                    emitter_type=EmitterType.FIN_TUBE_BASEBOARD, length_ft=31.0
+                ),
+                HydronicElement(
+                    emitter_type=EmitterType.KICKSPACE,
+                    rated_btu_at_180f=12045.0,
+                    fan_speed_factor=0.85,
+                    aquastat_cutin_f=110.0,
+                ),
+                HydronicElement(
+                    emitter_type=EmitterType.KICKSPACE,
+                    rated_btu_at_180f=8840.0,
+                    fan_speed_factor=0.85,
+                    aquastat_cutin_f=110.0,
+                ),
+            ), (explicit_gpm if explicit_gpm is not None else 4.2)
+        if zone_id == "z2":
+            return (
+                HydronicElement(
+                    emitter_type=EmitterType.FIN_TUBE_BASEBOARD, length_ft=46.0
+                ),
+            ), (explicit_gpm if explicit_gpm is not None else 3.3)
+        return (
+            HydronicElement(
+                emitter_type=EmitterType.FIN_TUBE_BASEBOARD, length_ft=46.0
+            ),
+        ), (explicit_gpm if explicit_gpm is not None else 4.0)
 
     def _build_topology(self) -> SystemTopology:
         producers = []
@@ -523,10 +777,7 @@ class HvacFusionManager:
                     nominal_btu=float(nominal_val) if nominal_val is not None else None,
                 )
                 if isinstance(prod, ModulatingBoilerProducer):
-                    if CONF_HAS_OUTDOOR_RESET in p_conf:
-                        prod.has_outdoor_reset = bool(p_conf[CONF_HAS_OUTDOOR_RESET])
-                    if CONF_PRIMARY_FLOW_GPM in p_conf:
-                        prod.primary_flow_gpm = float(p_conf[CONF_PRIMARY_FLOW_GPM])
+                    self._configure_modulating_boiler(prod, p_conf)
                 producers.append(prod)
             elif p_type in ("boiler", "modulating_boiler"):
                 prod = ModulatingBoilerProducer(
@@ -538,9 +789,8 @@ class HvacFusionManager:
                     min_fire_btu=float(p_conf[CONF_MIN_FIRE_BTU])
                     if CONF_MIN_FIRE_BTU in p_conf
                     else None,
-                    has_outdoor_reset=bool(p_conf.get(CONF_HAS_OUTDOOR_RESET, False)),
-                    primary_flow_gpm=float(p_conf.get(CONF_PRIMARY_FLOW_GPM, 12.0)),
                 )
+                self._configure_modulating_boiler(prod, p_conf)
                 producers.append(prod)
             elif p_type == "atmospheric_boiler":
                 prod = AtmosphericBoilerProducer(
@@ -584,6 +834,10 @@ class HvacFusionManager:
         spaces = []
         for s_conf in self.spaces_config:
             s_id = s_conf[CONF_ID]
+            shared_role = role_map.get(
+                s_conf.get(CONF_SHARED_BOILER_ROLE, "independent"),
+                SharedBoilerRole.INDEPENDENT,
+            )
             emitters = []
             for idx, e_conf in enumerate(s_conf[CONF_EMITTERS]):
                 e_type = e_conf[CONF_TYPE]
@@ -607,27 +861,42 @@ class HvacFusionManager:
                 elif e_type == "hydronic":
                     zone_id = e_conf.get(CONF_ZONE_ID, "z1")
                     self.emitter_zones[e_id] = zone_id
-                    hydronic_type_str = e_conf.get(
-                        CONF_HYDRONIC_TYPE, "fin_tube_baseboard"
-                    )
+                    hydronic_type_str = str(
+                        e_conf.get(
+                            CONF_HYDRONIC_TYPE, EmitterType.FIN_TUBE_BASEBOARD.value
+                        )
+                        or EmitterType.FIN_TUBE_BASEBOARD.value
+                    ).lower()
                     hydronic_type_map = {
-                        "fin_tube_baseboard": EmitterType.FIN_TUBE_BASEBOARD,
-                        "cast_iron_radiator": EmitterType.CAST_IRON_RADIATOR,
-                        "in_floor_radiant": EmitterType.IN_FLOOR_RADIANT,
-                        "kickspace": EmitterType.KICKSPACE,
-                        "hydro_air": EmitterType.HYDRO_AIR,
+                        EmitterType.FIN_TUBE_BASEBOARD.value: EmitterType.FIN_TUBE_BASEBOARD,
+                        EmitterType.CAST_IRON_RADIATOR.value: EmitterType.CAST_IRON_RADIATOR,
+                        EmitterType.IN_FLOOR_RADIANT.value: EmitterType.IN_FLOOR_RADIANT,
+                        EmitterType.KICKSPACE.value: EmitterType.KICKSPACE,
+                        EmitterType.HYDRO_AIR.value: EmitterType.HYDRO_AIR,
                     }
                     emitter_type_enum = hydronic_type_map.get(
                         hydronic_type_str, EmitterType.FIN_TUBE_BASEBOARD
                     )
-                    emitters.append(
-                        HydronicEmitter(
-                            id=e_id,
-                            producer_id=p_id,
-                            zone_id=zone_id,
-                            emitter_type=emitter_type_enum,
+                    if hydronic_type_str not in hydronic_type_map:
+                        _LOGGER.warning(
+                            "Invalid hydronic_type %r for emitter %s; falling back to %s",
+                            hydronic_type_str,
+                            e_id,
+                            EmitterType.FIN_TUBE_BASEBOARD.value,
                         )
+                    elements, default_gpm = self._resolve_hydronic_elements_and_gpm(
+                        e_conf, zone_id, emitter_type_enum, shared_role=shared_role
                     )
+                    hydronic_kwargs: dict[str, Any] = {
+                        "id": e_id,
+                        "producer_id": p_id,
+                        "zone_id": zone_id,
+                        "emitter_type": emitter_type_enum,
+                        "elements": elements,
+                    }
+                    if default_gpm is not None:
+                        hydronic_kwargs["design_gpm"] = default_gpm
+                    emitters.append(HydronicEmitter(**hydronic_kwargs))
                 elif e_type == "furnace":
                     emitters.append(
                         FurnaceRegister(
@@ -638,6 +907,17 @@ class HvacFusionManager:
 
             raw_env = s_conf.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE)
             raw_mass = s_conf.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS)
+            default_load_factor = 1.35 if "first_floor" in s_id.lower() else 1.0
+            parsed_lf = _safe_float(
+                s_conf.get(CONF_LOAD_FACTOR),
+                default_load_factor,
+                f"{s_id}.{CONF_LOAD_FACTOR}",
+            )
+            load_factor = (
+                parsed_lf
+                if parsed_lf is not None and parsed_lf > 0
+                else default_load_factor
+            )
             space = Space(
                 id=s_id,
                 name=s_conf[CONF_NAME],
@@ -645,11 +925,9 @@ class HvacFusionManager:
                 ceiling_height_ft=float(s_conf.get(CONF_CEILING_HEIGHT, 9.0)),
                 envelope_score=float(raw_env),
                 thermal_mass=int(raw_mass),
+                load_factor=load_factor,
                 priority=int(s_conf.get(CONF_PRIORITY, 5)),
-                shared_boiler_role=role_map.get(
-                    s_conf.get(CONF_SHARED_BOILER_ROLE, "independent"),
-                    SharedBoilerRole.INDEPENDENT,
-                ),
+                shared_boiler_role=shared_role,
                 emitters=emitters,
             )
             spaces.append(space)
@@ -790,11 +1068,60 @@ class HvacFusionManager:
     # 15-minute RC time constant for smoothed thermal-mass temperature tracking
     COST_MASS_EMA_TAU_HOURS = 0.25
 
+    def _estimate_emitter_capacity_btu(
+        self,
+        emitter: Any,
+        producer: Any,
+        outdoor_temp: float,
+        room_temp: float,
+        load_btu: float,
+        plan: Any | None,
+        call_minutes: float = 0.0,
+    ) -> float:
+        """Estimate active emitter heating output (BTU/h) for capacity-weighted cost blending."""
+        if isinstance(emitter, MiniSplitHead) and isinstance(
+            producer, InverterHeatPumpProducer
+        ):
+            prod_nom = getattr(producer, "nominal_btu", 0.0) or 0.0
+            prod_cap = producer.max_capacity_at(outdoor_temp)
+            scale = (prod_cap / prod_nom) if prod_nom > 0 else 1.0
+            return max(1.0, emitter.nominal_btu * max(0.1, scale))
+        if isinstance(emitter, HydronicEmitter) and isinstance(
+            producer, ModulatingBoilerProducer
+        ):
+            p_dir = (
+                plan.producer_directives.get(producer.id)
+                if plan and plan.producer_directives
+                else None
+            )
+            supply_temp = (
+                p_dir.estimated_supply_temp_f
+                if p_dir and p_dir.estimated_supply_temp_f is not None
+                else producer.estimate_supply_temperature(
+                    active_emitters=[emitter],
+                    outdoor_temp_f=outdoor_temp,
+                    call_minutes=call_minutes,
+                )
+            )
+            if emitter.elements:
+                q_out = sum(
+                    el.output_btu_per_hr(
+                        avg_water_temp_f=max(room_temp, supply_temp - 5.0),
+                        room_temp_f=room_temp,
+                    )
+                    for el in emitter.elements
+                )
+                if q_out > 0:
+                    return q_out
+            return max(1.0, load_btu)
+        return max(1.0, load_btu)
+
     def _update_cost_estimates(
         self,
         plan: Any,
         outdoor_temp: float,
         space_conditions: dict[str, SpaceCondition],
+        now_utc: datetime | None = None,
     ) -> None:
         """Compute instantaneous $/hr heating cost and baseline savings, and integrate totals."""
         if not self.topology or not self.coordinator or not self.tariffs:
@@ -802,7 +1129,7 @@ class HvacFusionManager:
         if not self.topology.spaces:
             return
 
-        now_utc = datetime.now(UTC)
+        now_utc = now_utc or dt_util.utcnow()
         dt_hours = (
             min(
                 1.0,
@@ -817,6 +1144,8 @@ class HvacFusionManager:
 
         total_heat_loss_btu = 0.0
         total_chosen_hr = 0.0
+        total_optimal_hr = 0.0
+        total_overhead_hr = 0.0
         has_chosen = False
         total_boiler_hr = 0.0
         total_chosen_with_boiler = 0.0
@@ -824,8 +1153,42 @@ class HvacFusionManager:
         total_hp_hr = 0.0
         total_chosen_with_hp = 0.0
         has_hp_baseline = False
+        any_rapid_recovery = False
+        overhead_reasons: list[str] = []
 
         safety_band = self.coordinator.config.heat_pump_min_temp_safety_band_f
+        boiler_call_mins = self._get_boiler_call_minutes(now_utc)
+        hp_load_fractions = (
+            plan.diagnostics.space_hp_load_fractions
+            if (plan and plan.diagnostics and plan.diagnostics.space_hp_load_fractions)
+            else {}
+        )
+
+        # Precompute average room temperature per boiler zone and canonical zone emitters
+        zone_temp_samples: dict[str, list[float]] = {}
+        zone_primary_emitters: dict[tuple[str, str], list[HydronicEmitter]] = {}
+        for space in self.topology.spaces:
+            cond = space_conditions.get(space.id)
+            for emitter in space.emitters:
+                if isinstance(emitter, HydronicEmitter):
+                    if cond is not None:
+                        zone_temp_samples.setdefault(emitter.zone_id, []).append(
+                            cond.current_temp
+                        )
+                    if (
+                        emitter.elements
+                        or space.shared_boiler_role != SharedBoilerRole.SECONDARY
+                    ):
+                        zone_primary_emitters.setdefault(
+                            (emitter.producer_id, emitter.zone_id), []
+                        ).append(emitter)
+        room_temps_by_zone: dict[str, float] = {
+            z: sum(vals) / len(vals) for z, vals in zone_temp_samples.items() if vals
+        }
+
+        # Pass 1: compute per-space heating load and collect calling boiler zones for baseline
+        space_loads: list[tuple[Space, SpaceCondition, float, bool, bool]] = []
+        calling_zones_by_boiler: dict[str, set[str]] = {}
 
         for space in self.topology.spaces:
             cond = space_conditions.get(space.id)
@@ -850,9 +1213,13 @@ class HvacFusionManager:
 
             entity = self.space_entities.get(space.id)
             if entity is not None and getattr(entity, "hvac_mode", None) in (
-                "off",
-                "cool",
+                HVACMode.OFF,
+                HVACMode.COOL,
             ):
+                continue
+
+            s_dir_check = plan.space_directives.get(space.id) if plan else None
+            if s_dir_check is not None and s_dir_check.hvac_mode == HvacMode.COOL:
                 continue
 
             # Classify available producers so zero-load spaces still report $0.00/hr rather than unknown
@@ -898,20 +1265,58 @@ class HvacFusionManager:
                 if space_has_hp:
                     has_hp_baseline = True
                 continue
+
+            space_loads.append((space, cond, load_btu, space_has_hp, space_has_fuel))
+            for emitter in space.emitters:
+                if isinstance(emitter, HydronicEmitter):
+                    calling_zones_by_boiler.setdefault(emitter.producer_id, set()).add(
+                        emitter.zone_id
+                    )
+
+        # Build whole-house counterfactual boiler emitter lists for each modulating boiler
+        baseline_emitters_by_boiler: dict[str, list[HydronicEmitter]] = {}
+        for prod_id, zone_ids in calling_zones_by_boiler.items():
+            ems: list[HydronicEmitter] = []
+            for z_id in sorted(zone_ids):
+                ems.extend(zone_primary_emitters.get((prod_id, z_id), []))
+            if ems:
+                baseline_emitters_by_boiler[prod_id] = ems
+
+        # Pass 2: evaluate chosen, fossil-fuel baseline, and heat-pump baseline costs
+        for space, cond, load_btu, _space_has_hp, _space_has_fuel in space_loads:
             total_heat_loss_btu += load_btu
             mmbtu_hr = load_btu / 1_000_000.0
 
             hp_costs: list[float] = []
             fuel_costs: list[float] = []
             unit_costs: dict[str, float] = {}
+            active_unit_costs: dict[str, float] = {}
+            emitter_by_id: dict[str, Any] = {}
             has_hp_emitter = False
+
+            load_fraction = hp_load_fractions.get(space.id)
 
             for emitter in space.emitters:
                 producer = self.topology.get_producer(emitter.producer_id)
                 if producer is None:
                     continue
+                emitter_by_id[emitter.id] = (emitter, producer)
                 if isinstance(producer, InverterHeatPumpProducer):
                     has_hp_emitter = True
+
+                telemetry: dict[str, Any] | None = None
+                if isinstance(producer, ModulatingBoilerProducer):
+                    base_ems = baseline_emitters_by_boiler.get(producer.id)
+                    if not base_ems and isinstance(emitter, HydronicEmitter):
+                        base_ems = zone_primary_emitters.get(
+                            (producer.id, emitter.zone_id)
+                        ) or [emitter]
+                    telemetry = {
+                        "active_emitters": base_ems,
+                        "boiler_call_minutes": boiler_call_mins,
+                        "room_temps_by_zone": room_temps_by_zone,
+                    }
+
                 try:
                     cost_mmbtu, _ = (
                         self.coordinator.economics.evaluate_delivery_unit_cost(
@@ -920,8 +1325,10 @@ class HvacFusionManager:
                             tariffs=self.tariffs,
                             topology=self.topology,
                             load_btu=load_btu,
+                            telemetry=telemetry,
                             part_load=True,
                             safety_band_f=safety_band,
+                            load_fraction=load_fraction,
                         )
                     )
                 except (ZeroDivisionError, ValueError, TypeError):
@@ -929,6 +1336,23 @@ class HvacFusionManager:
                 if cost_mmbtu == float("inf") or cost_mmbtu < 0:
                     continue
                 unit_costs[emitter.id] = cost_mmbtu
+                active_cost = cost_mmbtu
+
+                # For an actively running modulating boiler, use the actual coalition
+                # efficiency evaluated by the coordinator plan for the chosen cost.
+                if isinstance(producer, ModulatingBoilerProducer) and plan:
+                    p_dir = plan.producer_directives.get(producer.id)
+                    if (
+                        p_dir
+                        and p_dir.is_active
+                        and p_dir.estimated_efficiency is not None
+                        and p_dir.estimated_efficiency > 0
+                    ):
+                        active_cost = producer.cost_per_mmbtu_at_efficiency(
+                            self.tariffs, p_dir.estimated_efficiency
+                        )
+                active_unit_costs[emitter.id] = active_cost
+
                 if isinstance(producer, InverterHeatPumpProducer):
                     hp_costs.append(cost_mmbtu)
                 else:
@@ -945,17 +1369,89 @@ class HvacFusionManager:
                 continue
 
             s_dir = plan.space_directives.get(space.id) if plan else None
-            active_costs = [
-                unit_costs[e_id]
+            active_e_ids = [
+                e_id
                 for e_id in (s_dir.active_delivery_unit_ids if s_dir else [])
-                if e_id in unit_costs
+                if e_id in active_unit_costs
             ]
-            chosen_mmbtu = (
-                min(active_costs) if active_costs else min(unit_costs.values())
-            )
+
+            if len(active_e_ids) > 1:
+                # Multi-source (e.g. rapid_recovery or capacity shortfall supplementation):
+                # compute capacity-weighted blend across active delivery units.
+                weighted_sum = 0.0
+                weight_total = 0.0
+                for e_id in active_e_ids:
+                    em_obj, prod_obj = emitter_by_id[e_id]
+                    cap_w = self._estimate_emitter_capacity_btu(
+                        emitter=em_obj,
+                        producer=prod_obj,
+                        outdoor_temp=outdoor_temp,
+                        room_temp=cond.current_temp,
+                        load_btu=load_btu,
+                        plan=plan,
+                        call_minutes=boiler_call_mins.get(prod_obj.id, 0.0),
+                    )
+                    weighted_sum += active_unit_costs[e_id] * cap_w
+                    weight_total += cap_w
+                chosen_mmbtu = (
+                    (weighted_sum / weight_total)
+                    if weight_total > 0
+                    else sum(active_unit_costs[e_id] for e_id in active_e_ids)
+                    / len(active_e_ids)
+                )
+            elif len(active_e_ids) == 1:
+                chosen_mmbtu = active_unit_costs[active_e_ids[0]]
+            else:
+                chosen_mmbtu = min(unit_costs.values())
+
             chosen_hr = mmbtu_hr * chosen_mmbtu
+            optimal_mmbtu = min(active_unit_costs.values())
+            optimal_hr = min(chosen_hr, mmbtu_hr * optimal_mmbtu)
+            overhead_hr = max(0.0, chosen_hr - optimal_hr)
+
             total_chosen_hr += chosen_hr
+            total_optimal_hr += optimal_hr
+            total_overhead_hr += overhead_hr
             has_chosen = True
+
+            is_rapid = bool(
+                s_dir and s_dir.recovery_mode == RecoveryMode.RAPID_ALL_SOURCES
+            )
+            if is_rapid:
+                any_rapid_recovery = True
+
+            if overhead_hr >= 0.0005:
+                if is_rapid:
+                    overhead_reasons.append(f"Rapid recovery ({space.name})")
+                elif s_dir and s_dir.supplemental_active:
+                    overhead_reasons.append(
+                        f"Capacity shortfall supplementation ({space.name})"
+                    )
+                elif space.shared_boiler_role == SharedBoilerRole.SECONDARY:
+                    overhead_reasons.append(f"Shared boiler zone ({space.name})")
+                else:
+                    expl_list = (
+                        plan.diagnostics.explanations
+                        if (plan and plan.diagnostics and plan.diagnostics.explanations)
+                        else []
+                    )
+                    space_name_l = space.name.lower()
+                    space_expls = [
+                        ex.lower() for ex in expl_list if space_name_l in ex.lower()
+                    ]
+                    if any("shortfall" in ex for ex in space_expls):
+                        overhead_reasons.append(f"Capacity shortfall ({space.name})")
+                    elif any("shared" in ex and "zone" in ex for ex in space_expls):
+                        overhead_reasons.append(f"Shared boiler zone ({space.name})")
+                    elif any(
+                        "mode" in ex and ("lock" in ex or "odu" in ex)
+                        for ex in space_expls
+                    ):
+                        overhead_reasons.append(f"ODU mode lock ({space.name})")
+                    else:
+                        overhead_reasons.append(f"Dispatch constraint ({space.name})")
+            elif is_rapid:
+                overhead_reasons.append(f"Rapid recovery ({space.name})")
 
             if fuel_costs:
                 total_boiler_hr += mmbtu_hr * min(fuel_costs)
@@ -975,9 +1471,32 @@ class HvacFusionManager:
         savings_hp_hr = (
             (total_hp_hr - total_chosen_with_hp) if has_hp_baseline else None
         )
+        gross_savings_boiler_hr = (
+            max(0.0, savings_boiler_hr) if savings_boiler_hr is not None else None
+        )
+        gross_savings_hp_hr = (
+            max(0.0, savings_hp_hr) if savings_hp_hr is not None else None
+        )
+
+        if any_rapid_recovery:
+            dispatch_status = DispatchEfficiencyStatus.RAPID_RECOVERY
+        elif total_overhead_hr >= 0.0005:
+            dispatch_status = DispatchEfficiencyStatus.SUBOPTIMAL
+            if not overhead_reasons:
+                overhead_reasons.append("Dispatch constraint")
+        else:
+            dispatch_status = DispatchEfficiencyStatus.OPTIMIZED
+
+        dispatch_overhead_reason = (
+            "; ".join(dict.fromkeys(overhead_reasons)) if overhead_reasons else None
+        )
 
         self.cost_estimates = {
             "chosen_cost_per_hr": round(total_chosen_hr, 4) if has_chosen else None,
+            "optimal_cost_per_hr": round(total_optimal_hr, 4) if has_chosen else None,
+            "comfort_overhead_cost_per_hr": (
+                round(total_overhead_hr, 4) if has_chosen else None
+            ),
             "fossil_fuel_baseline_cost_per_hr": (
                 round(total_boiler_hr, 4) if has_boiler_baseline else None
             ),
@@ -990,12 +1509,26 @@ class HvacFusionManager:
             "savings_vs_heat_pump_per_hr": (
                 round(savings_hp_hr, 4) if savings_hp_hr is not None else None
             ),
+            "gross_savings_vs_fossil_fuel_per_hr": (
+                round(gross_savings_boiler_hr, 4)
+                if gross_savings_boiler_hr is not None
+                else None
+            ),
+            "gross_savings_vs_heat_pump_per_hr": (
+                round(gross_savings_hp_hr, 4)
+                if gross_savings_hp_hr is not None
+                else None
+            ),
             "total_heat_loss_btu_per_hr": round(total_heat_loss_btu, 1),
+            "dispatch_status": dispatch_status.value,
+            "dispatch_overhead_reason": dispatch_overhead_reason,
         }
 
         if dt_hours > 0.0:
             if has_chosen:
                 self.cumulative_estimated_cost += total_chosen_hr * dt_hours
+                self.cumulative_optimal_heating_cost += total_optimal_hr * dt_hours
+                self.cumulative_comfort_overhead_cost += total_overhead_hr * dt_hours
             if has_boiler_baseline:
                 self.cumulative_fossil_fuel_baseline_cost += total_boiler_hr * dt_hours
             if has_hp_baseline:
@@ -1004,7 +1537,189 @@ class HvacFusionManager:
                 self.cumulative_savings_vs_fossil_fuel += savings_boiler_hr * dt_hours
             if savings_hp_hr is not None:
                 self.cumulative_savings_vs_heat_pump += savings_hp_hr * dt_hours
+            if gross_savings_boiler_hr is not None:
+                self.cumulative_gross_savings_vs_fossil_fuel += (
+                    gross_savings_boiler_hr * dt_hours
+                )
+            if gross_savings_hp_hr is not None:
+                self.cumulative_gross_savings_vs_heat_pump += (
+                    gross_savings_hp_hr * dt_hours
+                )
         self._last_cost_eval_utc = now_utc
+
+    def _get_boiler_call_minutes(self, now_utc: datetime) -> dict[str, float]:
+        """Compute elapsed continuous call minutes per modulating boiler."""
+        minutes: dict[str, float] = {}
+        for p_id, start_dt in self._boiler_call_start_utc.items():
+            elapsed = max(0.0, (now_utc - start_dt).total_seconds() / 60.0)
+            minutes[p_id] = elapsed
+        return minutes
+
+    def _inspect_physical_boiler_telemetry(
+        self, prod_id: str, now_utc: datetime
+    ) -> tuple[bool, bool, datetime | None]:
+        """Inspect mapped physical hydronic thermostat states for live heating telemetry.
+
+        Returns (has_phys_telemetry, phys_heating, earliest_recent_heating_since_utc).
+        """
+        if not self.topology:
+            return False, False, None
+
+        total_valid_entities = 0
+        definitive_entities = 0
+        phys_heating = False
+        earliest_since: datetime | None = None
+        # Only seed from state.last_changed on the first startup observation when recent
+        # (within 2 hours), because thermostats left continuously in `heat` mode have stale
+        # last_changed timestamps across idle -> heating cycles.
+        max_seed_age_seconds = 7200.0
+        seen_entity_ids: set[str] = set()
+
+        for space in self.topology.get_spaces_for_producer(prod_id):
+            for emitter in space.emitters:
+                if not (
+                    isinstance(emitter, HydronicEmitter)
+                    and emitter.producer_id == prod_id
+                ):
+                    continue
+                ent_id = self.emitter_entity_map.get(emitter.id)
+                if not ent_id or ent_id in seen_entity_ids:
+                    continue
+                seen_entity_ids.add(ent_id)
+                st = self.hass.states.get(ent_id)
+                if not st or st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                    continue
+
+                total_valid_entities += 1
+                raw_action = st.attributes.get("hvac_action")
+                if raw_action is not None and str(raw_action).strip() != "":
+                    definitive_entities += 1
+                    if str(raw_action).lower() == HVACAction.HEATING:
+                        phys_heating = True
+                        lc = getattr(st, "last_changed", None)
+                        if isinstance(lc, datetime):
+                            lc_utc = (
+                                dt_util.as_utc(lc)
+                                if lc.tzinfo is not None
+                                else lc.replace(tzinfo=now_utc.tzinfo)
+                            )
+                            age = (now_utc - lc_utc).total_seconds()
+                            if 0.0 <= age <= max_seed_age_seconds and (
+                                earliest_since is None or lc_utc < earliest_since
+                            ):
+                                earliest_since = lc_utc
+                elif st.state == HVACMode.OFF:
+                    definitive_entities += 1
+
+        # Trust physical telemetry only when heating is directly observed OR every
+        # non-unavailable mapped zone entity reported definitive telemetry.
+        has_phys_telemetry = phys_heating or (
+            total_valid_entities > 0 and definitive_entities == total_valid_entities
+        )
+        return has_phys_telemetry, phys_heating, earliest_since
+
+    def _reconcile_boiler_call_timers_from_physical(
+        self, now_utc: datetime
+    ) -> dict[str, tuple[bool, bool]]:
+        """Reconcile boiler call timers with live physical thermostat telemetry before evaluation."""
+        telemetry: dict[str, tuple[bool, bool]] = {}
+        if not self.topology:
+            return telemetry
+
+        for prod in self.topology.producers:
+            if not isinstance(prod, ModulatingBoilerProducer):
+                continue
+            has_phys, phys_heating, earliest_since = (
+                self._inspect_physical_boiler_telemetry(prod.id, now_utc)
+            )
+            telemetry[prod.id] = (has_phys, phys_heating)
+            if has_phys:
+                first_observation = prod.id not in self._boiler_phys_seen
+                self._boiler_phys_seen.add(prod.id)
+                if phys_heating:
+                    if prod.id not in self._boiler_call_start_utc:
+                        self._boiler_call_start_utc[prod.id] = (
+                            earliest_since
+                            if (first_observation and earliest_since is not None)
+                            else now_utc
+                        )
+                else:
+                    self._boiler_call_start_utc.pop(prod.id, None)
+        return telemetry
+
+    def _update_boiler_call_timers(
+        self,
+        plan: Any,
+        now_utc: datetime,
+        phys_telemetry: dict[str, tuple[bool, bool]] | None = None,
+        outdoor_temp: float | None = None,
+    ) -> None:
+        """Update continuous boiler call start timestamps for boilers without live physical telemetry."""
+        if not self.topology:
+            return
+
+        for prod in self.topology.producers:
+            if not isinstance(prod, ModulatingBoilerProducer):
+                continue
+            p_dir = plan.producer_directives.get(prod.id) if plan else None
+            has_phys, _phys_heating = (
+                phys_telemetry.get(prod.id, (False, False))
+                if phys_telemetry is not None
+                else (False, False)
+            )
+
+            was_running = prod.id in self._boiler_call_start_utc
+            if not has_phys:
+                # Fallback when physical hvac_action telemetry is unavailable:
+                # require both an active boiler directive AND at least one space
+                # actively heating via this boiler (not merely standby on a cold day).
+                plan_heating = False
+                if p_dir and p_dir.is_active and plan:
+                    for space in self.topology.get_spaces_for_producer(prod.id):
+                        s_dir = plan.space_directives.get(space.id)
+                        if not s_dir or s_dir.action != HvacAction.HEATING:
+                            continue
+                        boiler_e_ids = {
+                            em.id
+                            for em in space.emitters
+                            if isinstance(em, HydronicEmitter)
+                            and em.producer_id == prod.id
+                        }
+                        if boiler_e_ids.intersection(s_dir.active_delivery_unit_ids):
+                            plan_heating = True
+                            break
+
+                if plan_heating:
+                    self._boiler_call_start_utc.setdefault(prod.id, now_utc)
+                else:
+                    self._boiler_call_start_utc.pop(prod.id, None)
+
+            if prod.id not in self._boiler_call_start_utc and p_dir is not None:
+                p_dir.boiler_call_minutes = 0.0
+                if not has_phys and was_running and outdoor_temp is not None:
+                    # Refresh ramped hydronic telemetry immediately so idle transition
+                    # does not carry a 1-cycle stale supply temp or efficiency.
+                    fresh = prod.estimate_hydronic_state(
+                        active_emitters=None,
+                        outdoor_temp_f=outdoor_temp,
+                        call_minutes=0.0,
+                        load_btu=0.0,
+                    )
+                    p_dir.estimated_supply_temp_f = fresh.supply_temp_f
+                    p_dir.estimated_return_temp_f = fresh.return_temp_f
+                    p_dir.estimated_efficiency = fresh.efficiency
+                    p_dir.condensing_state = fresh.condensing_state
+                    if plan and plan.diagnostics:
+                        plan.diagnostics.boiler_supply_temps[prod.id] = (
+                            fresh.supply_temp_f
+                        )
+                        plan.diagnostics.boiler_return_temps[prod.id] = (
+                            fresh.return_temp_f
+                        )
+                        plan.diagnostics.boiler_efficiencies[prod.id] = fresh.efficiency
+                        plan.diagnostics.boiler_condensing_states[prod.id] = (
+                            fresh.condensing_state
+                        )
 
     async def async_evaluate(self, now: Any | None = None) -> None:
         """Runs the coordination cycle and dispatches commands to physical thermostats."""
@@ -1012,8 +1727,13 @@ class HvacFusionManager:
             self.topology = await self.hass.async_add_executor_job(self._build_topology)
             self.coordinator = DualFuelCoordinator(self.topology, CoordinatorConfig())
 
+        now_utc = dt_util.utcnow()
         outdoor_temp = self.get_outdoor_temp()
         self.tariffs = self.get_current_tariffs()
+
+        # Reconcile boiler call timers against live physical telemetry before snapshotting
+        # so idle transitions clear immediately (no 1-cycle stale lag) and startup seeds cleanly.
+        phys_telemetry = self._reconcile_boiler_call_timers_from_physical(now_utc)
 
         space_conditions: dict[str, SpaceCondition] = {}
         for s_conf in self.spaces_config:
@@ -1030,20 +1750,24 @@ class HvacFusionManager:
             entity = self.space_entities.get(s_id)
             if entity:
                 heat_to, cool_to = entity.get_comfort_bounds()
+                recovery_mode = entity.get_recovery_mode(curr_temp)
             else:
                 heat_to, cool_to = DEFAULT_HEAT_TO, DEFAULT_COOL_TO
+                recovery_mode = RecoveryMode.AUTO
 
             space_conditions[s_id] = SpaceCondition(
                 current_temp=curr_temp,
                 comfort=ComfortRange(heat_to=heat_to, cool_to=cool_to),
                 window_open=window_open,
                 occupied=True,
+                recovery_mode=recovery_mode,
             )
 
         snapshot = SystemSnapshot(
             outdoor_temp=outdoor_temp,
             tariffs=self.tariffs,
             spaces=space_conditions,
+            boiler_call_minutes=self._get_boiler_call_minutes(now_utc),
         )
 
         try:
@@ -1056,7 +1780,8 @@ class HvacFusionManager:
             )
             return
 
-        self._update_cost_estimates(plan, outdoor_temp, space_conditions)
+        self._update_boiler_call_timers(plan, now_utc, phys_telemetry, outdoor_temp)
+        self._update_cost_estimates(plan, outdoor_temp, space_conditions, now_utc)
 
         _LOGGER.debug(
             "Evaluate, outdoor %s, conditions %s, plan %s",
@@ -1086,32 +1811,77 @@ class HvacFusionManager:
         spaces_by_id = {s[CONF_ID]: s for s in self.spaces_config}
 
         # 1. Hydronic Boiler Zones
-        # Determine active boiler zones
-        active_boiler_zones = set()
-        for prod_dir in plan.producer_directives.values():
+        # Key active zones by (producer_id, zone_id) to avoid cross-boiler collisions,
+        # and deduplicate by physical thermostat entity_id so shared-zone SECONDARY
+        # emitters never overwrite the PRIMARY space's target temperature.
+        active_boiler_zones: set[tuple[str, str]] = set()
+        for p_id, prod_dir in plan.producer_directives.items():
             if prod_dir.active_zones:
-                active_boiler_zones.update(prod_dir.active_zones)
+                for z_id in prod_dir.active_zones:
+                    active_boiler_zones.add((p_id, z_id))
 
+        emitter_producer_map: dict[str, str] = {}
+        emitter_space_role: dict[str, tuple[str, SharedBoilerRole]] = {}
+        if self.topology:
+            for space in self.topology.spaces:
+                for em in space.emitters:
+                    emitter_producer_map[em.id] = em.producer_id
+                    emitter_space_role[em.id] = (space.id, space.shared_boiler_role)
+
+        role_priority = {
+            SharedBoilerRole.PRIMARY: 0,
+            SharedBoilerRole.INDEPENDENT: 1,
+            SharedBoilerRole.SECONDARY: 2,
+        }
+
+        hydronic_by_entity: dict[str, list[str]] = {}
         for e_id, e_type in self.emitter_types.items():
-            if e_type != "hydronic":
+            if e_type != EmitterConfigType.HYDRONIC.value:
                 continue
             entity_id = self.emitter_entity_map.get(e_id)
             if not entity_id:
                 continue
-            zone_id = self.emitter_zones.get(e_id, "z1")
-            state = self.hass.states.get(entity_id)
+            hydronic_by_entity.setdefault(entity_id, []).append(e_id)
 
-            if zone_id in active_boiler_zones:
-                # Find calling space target temp & space config
+        for entity_id, e_ids in hydronic_by_entity.items():
+            state = self.hass.states.get(entity_id)
+            active_e_ids = [
+                cand_id
+                for cand_id in e_ids
+                if (
+                    emitter_producer_map.get(cand_id),
+                    self.emitter_zones.get(cand_id, "z1"),
+                )
+                in active_boiler_zones
+            ]
+
+            if active_e_ids:
+                # Pick canonical calling emitter for this physical thermostat,
+                # preferring PRIMARY > INDEPENDENT > SECONDARY.
+                active_e_ids.sort(
+                    key=lambda cid: role_priority.get(
+                        emitter_space_role.get(cid, ("", SharedBoilerRole.INDEPENDENT))[
+                            1
+                        ],
+                        1,
+                    )
+                )
+                e_id = active_e_ids[0]
                 target_temp = DEFAULT_HEAT_TO
                 calling_s_conf = None
-                for s_id, s_dir in plan.space_directives.items():
-                    if (
-                        e_id in s_dir.active_delivery_unit_ids
-                        and s_dir.target_temp is not None
-                    ):
-                        target_temp = s_dir.target_temp
-                        calling_s_conf = spaces_by_id.get(s_id)
+                for cand_id in active_e_ids:
+                    found = False
+                    for s_id, s_dir in plan.space_directives.items():
+                        if (
+                            cand_id in s_dir.active_delivery_unit_ids
+                            and s_dir.target_temp is not None
+                        ):
+                            e_id = cand_id
+                            target_temp = s_dir.target_temp
+                            calling_s_conf = spaces_by_id.get(s_id)
+                            found = True
+                            break
+                    if found:
                         break
                 ideal_temp = target_temp + self.emitter_offsets.get(e_id, 0.0)
 
@@ -1157,8 +1927,9 @@ class HvacFusionManager:
                             entity_id,
                             clamped_temp,
                         )
-                        if e_id in self._cycling_state:
-                            del self._cycling_state[e_id]
+                        for cand_id in e_ids:
+                            self._cycling_state.pop(cand_id, None)
+                            self._cycling_logged.discard(cand_id)
                         # Fallback normal actuation
                         curr_mode = state.state if state else None
                         curr_temp = (
@@ -1197,6 +1968,10 @@ class HvacFusionManager:
                         cycle_on_temp = (
                             max(off_threshold, mn) if mn is not None else off_threshold
                         )
+                        for cand_id in e_ids:
+                            if cand_id != e_id:
+                                self._cycling_state.pop(cand_id, None)
+                                self._cycling_logged.discard(cand_id)
                         currently_on = self._cycling_state.setdefault(e_id, False)
 
                         if not currently_on and curr_space_temp < on_threshold:
@@ -1274,10 +2049,10 @@ class HvacFusionManager:
                                     blocking=True,
                                 )
                 else:
-                    # Not clamped: clear cycling tracking and normal actuation
-                    if e_id in self._cycling_state:
-                        del self._cycling_state[e_id]
-                    self._cycling_logged.discard(e_id)
+                    # Not clamped: clear cycling tracking for all emitters on this entity
+                    for cand_id in e_ids:
+                        self._cycling_state.pop(cand_id, None)
+                        self._cycling_logged.discard(cand_id)
 
                     curr_mode = state.state if state else None
                     curr_temp = state.attributes.get("temperature") if state else None
@@ -1308,9 +2083,9 @@ class HvacFusionManager:
                             )
             else:
                 # Hydronic zone inactive -> clear cycling and set hvac_mode: "off"
-                if e_id in self._cycling_state:
-                    del self._cycling_state[e_id]
-                self._cycling_logged.discard(e_id)
+                for cand_id in e_ids:
+                    self._cycling_state.pop(cand_id, None)
+                    self._cycling_logged.discard(cand_id)
                 if state and state.state != "off":
                     _LOGGER.info("Set hydronic %s to off", entity_id)
                     if not dry_run:
@@ -2022,6 +2797,97 @@ def async_register_services(hass: HomeAssistant) -> None:
             DOMAIN,
             "unregister_space_preset",
             handle_unregister_space_preset,
+        )
+
+    if not hass.services.has_service(DOMAIN, "rapid_recovery"):
+
+        async def handle_rapid_recovery(call: ServiceCall) -> None:
+            try:
+                enabled = cv.boolean(call.data.get("enabled", True))
+            except vol.Invalid:
+                enabled = True
+            raw_dur = call.data.get(
+                "duration_minutes", DEFAULT_RAPID_RECOVERY_DURATION_MINUTES
+            )
+            if raw_dur is None:
+                duration_minutes: int | None = None
+            elif isinstance(raw_dur, bool):
+                _LOGGER.warning(
+                    "Invalid boolean duration_minutes %r for rapid_recovery; using default %s",
+                    raw_dur,
+                    DEFAULT_RAPID_RECOVERY_DURATION_MINUTES,
+                )
+                duration_minutes = DEFAULT_RAPID_RECOVERY_DURATION_MINUTES
+            else:
+                try:
+                    duration_minutes = int(float(raw_dur))
+                except (ValueError, TypeError):
+                    _LOGGER.warning(
+                        "Invalid duration_minutes %r for rapid_recovery; using default %s",
+                        raw_dur,
+                        DEFAULT_RAPID_RECOVERY_DURATION_MINUTES,
+                    )
+                    duration_minutes = DEFAULT_RAPID_RECOVERY_DURATION_MINUTES
+            try:
+                until_satisfied = cv.boolean(call.data.get("until_satisfied", True))
+            except vol.Invalid:
+                until_satisfied = True
+
+            manager = get_manager(hass)
+            if not manager:
+                return
+
+            target_keys = ("entity_id", "area_id", "device_id", "floor_id", "label_id")
+            has_explicit_target = any(call.data.get(k) is not None for k in target_keys)
+
+            resolved_entity_ids: set[str] = set()
+            raw_entity_ids: set[str] = set()
+            target_all = not has_explicit_target
+
+            if has_explicit_target:
+                raw_eid = call.data.get("entity_id")
+                if raw_eid == ENTITY_MATCH_ALL or (
+                    isinstance(raw_eid, list) and ENTITY_MATCH_ALL in raw_eid
+                ):
+                    target_all = True
+                else:
+                    try:
+                        resolved_entity_ids = set(await async_extract_entity_ids(call))
+                    except Exception as err:
+                        _LOGGER.debug(
+                            "Could not extract target entity_ids for rapid_recovery: %s",
+                            err,
+                        )
+                    if isinstance(raw_eid, str):
+                        raw_entity_ids.add(raw_eid)
+                    elif isinstance(raw_eid, list):
+                        raw_entity_ids.update(str(x) for x in raw_eid)
+
+            matched_any = False
+            for space_id, climate_entity in manager.space_entities.items():
+                c_id = getattr(climate_entity, "entity_id", None)
+                if (
+                    target_all
+                    or (
+                        c_id and (c_id in resolved_entity_ids or c_id in raw_entity_ids)
+                    )
+                    or space_id in raw_entity_ids
+                ):
+                    await climate_entity.async_set_rapid_recovery(
+                        enabled=enabled,
+                        duration_minutes=duration_minutes,
+                        until_satisfied=until_satisfied,
+                        trigger_evaluate=False,
+                    )
+                    matched_any = True
+
+            if matched_any:
+                await manager.async_evaluate()
+
+        hass.services.async_register(
+            DOMAIN,
+            "rapid_recovery",
+            handle_rapid_recovery,
         )
 
 

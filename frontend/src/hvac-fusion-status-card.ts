@@ -253,7 +253,9 @@ export class HvacFusionStatusCard extends LitElement {
   }
 
   private async triggerComfortBoost(feeling: 'too_cold' | 'too_hot') {
-    if (!this.hass || !this.config?.entity) return;
+    if (!this.hass || !this.config?.entity || !this.hass.services?.hvac_fusion?.comfort_boost) {
+      return;
+    }
     try {
       await this.hass.callService('hvac_fusion', 'comfort_boost', {
         entity_id: this.config.entity,
@@ -268,7 +270,13 @@ export class HvacFusionStatusCard extends LitElement {
   }
 
   private async clearComfortBoost() {
-    if (!this.hass || !this.config?.entity) return;
+    if (
+      !this.hass ||
+      !this.config?.entity ||
+      !this.hass.services?.hvac_fusion?.clear_comfort_boost
+    ) {
+      return;
+    }
     try {
       await this.hass.callService('hvac_fusion', 'clear_comfort_boost', {
         entity_id: this.config.entity
@@ -342,6 +350,21 @@ export class HvacFusionStatusCard extends LitElement {
       background: rgba(245, 158, 11, 0.15);
       color: #f59e0b;
       border-color: rgba(245, 158, 11, 0.3);
+    }
+
+    .rapid-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 9999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      background: rgba(251, 146, 60, 0.16);
+      color: #fb923c;
+      border: 1px solid rgba(251, 146, 60, 0.35);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .day-nav {
@@ -712,6 +735,12 @@ export class HvacFusionStatusCard extends LitElement {
 
     const currentBoost = Number(stateObj?.attributes?.current_boost || 0.0);
     const hasBoost = Math.abs(currentBoost) >= 0.1;
+    const rapidRecoveryActive = Boolean(stateObj?.attributes?.rapid_recovery);
+    const rapidRemaining = stateObj?.attributes?.rapid_recovery_remaining_minutes;
+    const rapidChipTitle =
+      rapidRemaining !== undefined && rapidRemaining !== null
+        ? `Rapid Recovery active (${rapidRemaining}m remaining)`
+        : 'Rapid Recovery active (all viable heat sources)';
 
     const selectedDay = DAYS_OF_WEEK[this.selectedDayIndex];
     const dayLabel = DAY_LABELS[selectedDay];
@@ -736,6 +765,13 @@ export class HvacFusionStatusCard extends LitElement {
             >
               ${this.isManual ? '⚠️ Manual Hold' : `🎯 ${this.currentPresetMode}`}
             </span>
+            ${rapidRecoveryActive
+              ? html`
+                  <span class="rapid-chip" title="${rapidChipTitle}">
+                    ⚡ Rapid Recovery
+                  </span>
+                `
+              : ''}
           </div>
 
           <!-- Day Navigation -->
@@ -839,7 +875,7 @@ export class HvacFusionStatusCard extends LitElement {
           : ''}
 
         <!-- Section 2: Comfort Boost Toolbar -->
-        ${this.config.show_boost !== false
+        ${this.config.show_boost !== false && Boolean(this.hass?.services?.hvac_fusion?.comfort_boost)
           ? html`
               <div class="boost-section">
                 <div class="boost-header">
@@ -940,6 +976,20 @@ export class HvacFusionStatusCard extends LitElement {
         : [];
       const label = producers.length > 1 ? 'Active Producers' : 'Active Producer';
       pills.push(pill(label, producers.length > 0 ? producers.join(', ') : 'None (Idle)'));
+    }
+
+    if (this.shouldShowAttribute('rapid_recovery')) {
+      const isRapid = Boolean(attrs.rapid_recovery);
+      const isSupp = Boolean(attrs.supplemental_active);
+      const rem = attrs.rapid_recovery_remaining_minutes;
+      if (isRapid) {
+        const suffix = typeof rem === 'number' ? ` (${rem}m left)` : '';
+        pills.push(pill('Rapid Recovery', `⚡ Active${suffix}`, '#fb923c'));
+      } else if (isSupp) {
+        pills.push(pill('Rapid Recovery', 'Off (Supplemental Active)', '#fbbf24'));
+      } else {
+        pills.push(pill('Rapid Recovery', 'Off'));
+      }
     }
 
     if (this.shouldShowAttribute('economic_crossover_temp')) {

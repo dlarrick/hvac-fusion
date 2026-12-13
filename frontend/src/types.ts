@@ -91,9 +91,29 @@ export interface SystemCardConfig {
   diagnostic_attributes?: string[];
 }
 
+export const DispatchEfficiencyStatus = {
+  OPTIMIZED: 'optimized',
+  RAPID_RECOVERY: 'rapid_recovery',
+  SUBOPTIMAL: 'suboptimal'
+} as const;
+
+export const ProducerState = {
+  IDLE: 'idle',
+  HEATING: 'heating',
+  COOLING: 'cooling',
+  ACTIVE: 'active',
+  LOCKED_OUT: 'locked_out'
+} as const;
+
+export const ProducerType = {
+  INVERTER_HEAT_PUMP: 'inverter_heat_pump',
+  MODULATING_BOILER: 'modulating_boiler'
+} as const;
+
 export const DEFAULT_STATUS_DIAGNOSTICS: readonly string[] = [
   'phase',
   'active_producer',
+  'rapid_recovery',
   'economic_crossover_temp',
   'explanation',
   'window_open'
@@ -101,6 +121,7 @@ export const DEFAULT_STATUS_DIAGNOSTICS: readonly string[] = [
 
 export const DEFAULT_SYSTEM_DIAGNOSTICS: readonly string[] = [
   'system_phase',
+  'dispatch_overhead_reason',
   'control_enabled',
   'heat_pump',
   'auxiliary_producer'

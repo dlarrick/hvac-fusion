@@ -132,3 +132,34 @@ unregister_space_preset:
       example: Butler
       selector:
         text:
+
+rapid_recovery:
+  name: Rapid Recovery (All Sources)
+  description: Deliberate comfort lever requesting all viable heating sources (e.g., boiler + heat pumps within safety envelopes) for faster pull-up without changing target temperature.
+  target:
+    entity:
+      integration: hvac_fusion
+      domain: climate
+  fields:
+    enabled:
+      name: Enabled
+      description: Enable rapid all-sources recovery (set false to cancel).
+      default: true
+      selector:
+        boolean:
+    duration_minutes:
+      name: Safety Timeout (Minutes)
+      description: Maximum duration before rapid recovery automatically clears (defaults to 90 minutes; 0 disables the fixed timeout only when until_satisfied is true).
+      default: 90
+      selector:
+        number:
+          min: 0
+          max: 360
+          step: 15
+          unit_of_measurement: minutes
+    until_satisfied:
+      name: Clear When Setpoint Reached
+      description: Automatically clear rapid recovery as soon as the space reaches its heating target (one-shot recovery).
+      default: true
+      selector:
+        boolean:

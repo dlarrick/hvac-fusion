@@ -514,11 +514,11 @@ async def test_cost_matrix_estimates_and_sensors(hass: HomeAssistant) -> None:
 
     # Build cost sensors and verify enabled-by-default vs opt-in matrix
     sensors = _build_cost_sensors(manager)
-    assert len(sensors) == 8
+    assert len(sensors) == 12
     enabled_default = [s for s in sensors if s.entity_registry_enabled_default]
     disabled_default = [s for s in sensors if not s.entity_registry_enabled_default]
     assert len(enabled_default) == 2
-    assert len(disabled_default) == 6
+    assert len(disabled_default) == 10
 
     # Evaluate at mild temp (45°F): HP should be cheaper than gas boiler
     await manager.async_evaluate()
@@ -951,3 +951,227 @@ async def test_multi_producer_space_climate_and_producer_sensors(
     assert hp2_sensor.extra_state_attributes["active_delivery_units"] == [
         "great_room_hp2_1"
     ]
+
+
+@pytest.mark.asyncio
+async def test_like_for_like_cop_and_stacked_cost_decomposition(
+    hass: HomeAssistant,
+) -> None:
+    """Verify live break_even_cop, load-aware ODU current_cop, safety_lockout, and 4-way stacked cost sensors."""
+    from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
+    from custom_components.hvac_fusion.const import (
+        CONF_ZONE_ID,
+        DispatchEfficiencyStatus,
+    )
+    from homeassistant.components.sensor import SensorStateClass
+
+    hass.states.async_set("sensor.outdoor_temp", "38.0")
+    hass.states.async_set("sensor.ff_temp", "64.0")
+
+    conf = {
+        CONF_NAME: "Victorian",
+        CONF_CONTROL_ENABLED: False,
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.25,
+            CONF_GAS_COST_PER_THERM: 1.88,
+        },
+        CONF_PRODUCERS: {
+            "hp": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 30000.0,
+            },
+            "alta150": {
+                CONF_TYPE: "modulating_boiler",
+                CONF_NOMINAL_BTU: 150000.0,
+                CONF_FUEL_TYPE: "natural_gas",
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: "first_floor",
+                CONF_NAME: "First Floor",
+                CONF_TEMP_SENSOR: "sensor.ff_temp",
+                "floor_area_sqft": 900.0,
+                "envelope_score": 4.0,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "hp",
+                        CONF_NOMINAL_BTU: 15000.0,
+                    },
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "alta150",
+                        CONF_ZONE_ID: "z1",
+                    },
+                ],
+            }
+        ],
+    }
+
+    manager = HvacFusionManager(hass, conf, entry_id="test_stacked")
+    await manager.async_init()
+    space_entity = HvacFusionSpaceClimate(manager, conf[CONF_SPACES][0])
+    space_entity.hass = hass
+    space_entity.async_write_ha_state = MagicMock()
+    manager.register_space_entity("first_floor", space_entity)
+
+    # 1. Normal optimized evaluation -> overhead == 0, live break_even_cop scales with boiler efficiency,
+    #    and ODU current_cop uses part-load / load-aware COP (higher than full-load cop_at).
+    await manager.async_evaluate()
+
+    producers_by_id = {p.id: p for p in manager.topology.producers}
+    hp = producers_by_id["hp"]
+    boiler = producers_by_id["alta150"]
+    hp_sensor = HvacFusionProducerSensor(manager, hp)
+
+    full_load_cop = hp.cop_at(38.0, part_load=False)
+    reported_cop = hp_sensor.extra_state_attributes["current_cop"]
+    assert reported_cop is not None
+    assert reported_cop >= full_load_cop
+
+    rated_xover_cop = manager.coordinator.economics.compute_crossover_cop(
+        manager.tariffs, boiler
+    )
+    est_eff = manager.estimated_boiler_efficiency
+    assert est_eff is not None
+    assert est_eff < boiler.rated_afue
+    assert manager.break_even_cop < round(rated_xover_cop, 2)
+
+    est = manager.cost_estimates
+    assert est["dispatch_status"] == DispatchEfficiencyStatus.OPTIMIZED.value
+    assert est["dispatch_overhead_reason"] is None
+    assert est["comfort_overhead_cost_per_hr"] == 0.0
+    assert est["optimal_cost_per_hr"] == est["chosen_cost_per_hr"]
+
+    # 2. Rapid recovery -> overhead > 0, optimal + overhead == chosen, dispatch_status == rapid_recovery
+    manager._last_cost_eval_utc = datetime.now(timezone.utc) - timedelta(minutes=30)
+    await space_entity.async_set_rapid_recovery(
+        enabled=True, duration_minutes=60, until_satisfied=True
+    )
+
+    est_rr = manager.cost_estimates
+    assert est_rr["dispatch_status"] == DispatchEfficiencyStatus.RAPID_RECOVERY.value
+    assert "Rapid recovery (First Floor)" in (est_rr["dispatch_overhead_reason"] or "")
+    assert est_rr["comfort_overhead_cost_per_hr"] > 0.0
+    assert est_rr["optimal_cost_per_hr"] + est_rr[
+        "comfort_overhead_cost_per_hr"
+    ] == pytest.approx(est_rr["chosen_cost_per_hr"], abs=0.0005)
+
+    # L3: boiler active_spaces contains only space_ids (not zone_ids), active_zones holds zone_ids
+    boiler_sensor = HvacFusionProducerSensor(manager, boiler)
+    assert boiler_sensor.extra_state_attributes["active_spaces"] == ["first_floor"]
+    assert boiler_sensor.extra_state_attributes["active_zones"] == ["z1"]
+
+    # Verify all 4 opt-in stacked sensors are TOTAL_INCREASING and strictly non-negative
+    sensors = _build_cost_sensors(manager)
+    stacked_keys = {
+        "test_stacked_estimated_optimal_heating_cost",
+        "test_stacked_estimated_comfort_overhead_cost",
+        "test_stacked_estimated_positive_savings_vs_fossil_fuel",
+        "test_stacked_estimated_positive_savings_vs_heat_pump",
+    }
+    stacked_sensors = {s.unique_id: s for s in sensors if s.unique_id in stacked_keys}
+    assert len(stacked_sensors) == 4
+    for s in stacked_sensors.values():
+        assert s.state_class == SensorStateClass.TOTAL_INCREASING
+        assert s.entity_registry_enabled_default is False
+        assert s.native_value >= 0.0
+    assert (
+        stacked_sensors["test_stacked_estimated_comfort_overhead_cost"].native_value
+        > 0.0
+    )
+
+    # M6: during safety_lockout, current_cop must be None (no extrapolated heating COP)
+    # generic/cold_climate_heat_pump has min_operational_temp_f = -4.0, safety band = 5.0 -> cutoff +1.0°F
+    hass.states.async_set("sensor.outdoor_temp", "0.0")
+    assert hp_sensor.native_value == "locked_out"
+    assert hp_sensor.extra_state_attributes["safety_lockout"] is True
+    assert hp_sensor.extra_state_attributes["current_cop"] is None
+
+    # M6: during cooling mode, current_cop must also be None
+    hass.states.async_set("sensor.outdoor_temp", "85.0")
+    hass.states.async_set("sensor.ff_temp", "78.0")
+    await space_entity.async_set_rapid_recovery(enabled=False, trigger_evaluate=False)
+    await manager.async_evaluate()
+    assert hp_sensor.native_value == "cooling"
+    assert hp_sensor.extra_state_attributes["current_cop"] is None
+
+
+@pytest.mark.asyncio
+async def test_h2_total_increasing_restore_prevents_restart_reset(
+    hass: HomeAssistant,
+) -> None:
+    """Verify H2: opt-in TOTAL_INCREASING sensors restore their own state before writing initial state."""
+    from unittest.mock import AsyncMock
+
+    from custom_components.hvac_fusion.sensor import (
+        HvacFusionCumulativeCostMatrixSensor,
+    )
+    from homeassistant.components.sensor import SensorStateClass
+
+    manager = MagicMock(spec=HvacFusionManager)
+    manager.entry_id = "test_restore"
+    manager.conf = {CONF_NAME: "HVAC Fusion"}
+    manager.cumulative_optimal_heating_cost = 0.0
+    manager.register_sensor_entity = MagicMock()
+
+    sensor = HvacFusionCumulativeCostMatrixSensor(
+        manager,
+        key="estimated_optimal_heating_cost",
+        name="Estimated optimal heating cost",
+        manager_attr="cumulative_optimal_heating_cost",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    )
+    sensor.hass = hass
+    written_values: list[float] = []
+    sensor.async_write_ha_state = MagicMock(
+        side_effect=lambda: written_values.append(sensor.native_value)
+    )
+    sensor.async_get_last_state = AsyncMock(
+        return_value=MagicMock(state="42.500", attributes={})
+    )
+
+    await sensor.async_added_to_hass()
+
+    # Initial write MUST be 42.500 (never 0.0 -> 42.500 meter reset)
+    assert manager.cumulative_optimal_heating_cost == 42.5
+    assert written_values == [42.5]
+
+
+@pytest.mark.asyncio
+async def test_h4_oil_boiler_break_even_cop_with_zero_gas_tariff(
+    hass: HomeAssistant,
+) -> None:
+    """Verify H4: FuelType.OIL computes break_even_cop and crossover temp even when gas tariff is 0."""
+    from custom_components.hvac_fusion.const import CONF_OIL_COST_PER_GAL
+
+    hass.states.async_set("sensor.outdoor_temp", "35.0")
+    conf = {
+        CONF_NAME: "Oil Home",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.28,
+            CONF_GAS_COST_PER_THERM: 0.0,
+            CONF_OIL_COST_PER_GAL: 3.80,
+        },
+        CONF_PRODUCERS: {
+            "oil_boiler": {
+                CONF_TYPE: "atmospheric_boiler",
+                CONF_NOMINAL_BTU: 120000.0,
+                CONF_FUEL_TYPE: "oil",
+            },
+            "hp": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+            },
+        },
+    }
+    manager = HvacFusionManager(hass, conf, entry_id="test_oil")
+    await manager.async_init()
+
+    assert manager.break_even_cop is not None
+    assert 1.5 < manager.break_even_cop < 4.0
+    assert manager.economic_crossover_temperature is not None

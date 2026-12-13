@@ -258,6 +258,19 @@ export class HvacFusionStatusEditor extends LitElement {
                   <label class="checkbox-item">
                     <input
                       type="checkbox"
+                      ?checked=${selectedAttrs.includes('rapid_recovery')}
+                      @change=${(e: Event) =>
+                        this._toggleDiagnosticAttribute(
+                          'rapid_recovery',
+                          (e.target as HTMLInputElement).checked
+                        )}
+                    />
+                    <span>Rapid Recovery (All-sources recovery override status)</span>
+                  </label>
+
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
                       ?checked=${selectedAttrs.includes('economic_crossover_temp')}
                       @change=${(e: Event) =>
                         this._toggleDiagnosticAttribute(

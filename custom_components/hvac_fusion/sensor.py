@@ -14,6 +14,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_ID,
     CONF_NAME,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
@@ -23,7 +25,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
 from . import get_manager
-from .const import DOMAIN
+from .const import DOMAIN, ProducerStatus
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,7 +74,7 @@ async def async_setup_entry(
 
 
 def _build_cost_sensors(manager: Any) -> list[SensorEntity]:
-    """Build the 2x3 cost/savings matrix sensors (2 enabled by default, 6 opt-in)."""
+    """Build the cost/savings matrix sensors (2 enabled by default, 10 opt-in)."""
     return [
         HvacFusionEstimatedCostRateSensor(manager),
         HvacFusionEstimatedSavingsSensor(manager),
@@ -99,6 +101,34 @@ def _build_cost_sensors(manager: Any) -> list[SensorEntity]:
             key="estimated_heat_pump_baseline_cost",
             name="Estimated heat pump baseline cost",
             manager_attr="cumulative_heat_pump_baseline_cost",
+        ),
+        HvacFusionCumulativeCostMatrixSensor(
+            manager,
+            key="estimated_optimal_heating_cost",
+            name="Estimated optimal heating cost",
+            manager_attr="cumulative_optimal_heating_cost",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        HvacFusionCumulativeCostMatrixSensor(
+            manager,
+            key="estimated_comfort_overhead_cost",
+            name="Estimated comfort overhead cost",
+            manager_attr="cumulative_comfort_overhead_cost",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        HvacFusionCumulativeCostMatrixSensor(
+            manager,
+            key="estimated_positive_savings_vs_fossil_fuel",
+            name="Estimated positive savings vs fossil fuel",
+            manager_attr="cumulative_gross_savings_vs_fossil_fuel",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        HvacFusionCumulativeCostMatrixSensor(
+            manager,
+            key="estimated_positive_savings_vs_heat_pump",
+            name="Estimated positive savings vs heat pump",
+            manager_attr="cumulative_gross_savings_vs_heat_pump",
+            state_class=SensorStateClass.TOTAL_INCREASING,
         ),
         HvacFusionRateMatrixSensor(
             manager,
@@ -219,30 +249,32 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
         p_type = getattr(self.producer, "producer_type", None)
 
         if p_type == ProducerType.INVERTER_HEAT_PUMP and outdoor_temp is not None:
-            min_temp = getattr(self.producer, "min_operating_temp_f", -15.0)
+            min_temp = getattr(self.producer, "min_operational_temp_f", -15.0)
             safety = 5.0
             if self.manager.coordinator and hasattr(self.manager.coordinator, "config"):
                 safety = getattr(
-                    self.manager.coordinator.config, "heat_pump_safety_band_f", 5.0
+                    self.manager.coordinator.config,
+                    "heat_pump_min_temp_safety_band_f",
+                    5.0,
                 )
             if outdoor_temp < (min_temp + safety):
-                return "locked_out"
+                return ProducerStatus.LOCKED_OUT.value
 
         if self.manager.last_plan:
             p_dir = self.manager.last_plan.producer_directives.get(self.producer.id)
             if p_dir and p_dir.is_active:
                 if p_dir.operational_mode == HvacMode.HEAT:
-                    return "heating"
+                    return ProducerStatus.HEATING.value
                 if p_dir.operational_mode == HvacMode.COOL:
-                    return "cooling"
-                return "active"
+                    return ProducerStatus.COOLING.value
+                return ProducerStatus.ACTIVE.value
 
-        return "idle"
+        return ProducerStatus.IDLE.value
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return producer operational and thermodynamic attributes."""
-        from hvac_crossover import ProducerType
+        from hvac_crossover import HvacAction, HvacMode, ProducerType
 
         attrs: dict[str, Any] = {
             "producer_id": self.producer.id,
@@ -254,8 +286,9 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
             "nominal_capacity_btu": self.producer.nominal_btu,
         }
 
-        # Determine active spaces and delivery units from last plan
+        # Determine active spaces (strictly space_ids), active zones, and delivery units
         active_spaces: list[str] = []
+        actively_heating_spaces: set[str] = set()
         active_delivery_units: list[str] = []
 
         producer_delivery_unit_ids: set[str] = set()
@@ -268,8 +301,6 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
         p_dir = None
         if self.manager.last_plan:
             p_dir = self.manager.last_plan.producer_directives.get(self.producer.id)
-            if p_dir and p_dir.active_zones:
-                active_spaces = list(p_dir.active_zones)
             for s_id, s_dir in self.manager.last_plan.space_directives.items():
                 matching_units = [
                     u_id
@@ -281,6 +312,8 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
                 ):
                     if s_id not in active_spaces:
                         active_spaces.append(s_id)
+                    if getattr(s_dir, "action", None) == HvacAction.HEATING:
+                        actively_heating_spaces.add(s_id)
                     active_delivery_units.extend(matching_units)
 
         attrs["active_spaces"] = sorted(active_spaces)
@@ -290,22 +323,70 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
         p_type = getattr(self.producer, "producer_type", None)
 
         if p_type == ProducerType.INVERTER_HEAT_PUMP:
-            min_temp = getattr(self.producer, "min_operating_temp_f", -15.0)
+            min_temp = getattr(self.producer, "min_operational_temp_f", -15.0)
             safety = 5.0
             if self.manager.coordinator and hasattr(self.manager.coordinator, "config"):
                 safety = getattr(
-                    self.manager.coordinator.config, "heat_pump_safety_band_f", 5.0
+                    self.manager.coordinator.config,
+                    "heat_pump_min_temp_safety_band_f",
+                    5.0,
                 )
-            attrs["safety_lockout"] = bool(
+            is_locked_out = bool(
                 outdoor_temp is not None and outdoor_temp < (min_temp + safety)
             )
+            attrs["safety_lockout"] = is_locked_out
+
+            is_cooling = bool(
+                p_dir and p_dir.is_active and p_dir.operational_mode == HvacMode.COOL
+            )
+
+            # Weight load fraction over actively HEATING spaces on this ODU so reported COP
+            # matches the economics engine (and uses plateau part-load COP when idle).
+            odu_load_fraction: float | None = None
+            if (
+                not is_locked_out
+                and not is_cooling
+                and self.manager.last_plan
+                and self.manager.last_plan.diagnostics
+                and self.manager.topology
+            ):
+                lfs = getattr(
+                    self.manager.last_plan.diagnostics, "space_hp_load_fractions", None
+                )
+                if isinstance(lfs, dict) and actively_heating_spaces:
+                    weighted_lf = 0.0
+                    total_w = 0.0
+                    for space in self.manager.topology.get_spaces_for_producer(
+                        self.producer.id
+                    ):
+                        if space.id in actively_heating_spaces and space.id in lfs:
+                            w = sum(
+                                float(getattr(em, "nominal_btu", 12000.0) or 12000.0)
+                                for em in space.emitters
+                                if getattr(em, "producer_id", None) == self.producer.id
+                            )
+                            w = max(1.0, w)
+                            weighted_lf += float(lfs[space.id]) * w
+                            total_w += w
+                    if total_w > 0:
+                        odu_load_fraction = round(weighted_lf / total_w, 3)
 
             if outdoor_temp is not None:
-                try:
-                    cop = self.producer.cop_at(outdoor_temp)
-                    attrs["current_cop"] = round(float(cop), 2)
-                except Exception:
+                if is_locked_out or is_cooling:
                     attrs["current_cop"] = None
+                else:
+                    try:
+                        if hasattr(self.producer, "cop_at_load"):
+                            cop = self.producer.cop_at_load(
+                                outdoor_temp,
+                                load_fraction=odu_load_fraction,
+                                part_load=True,
+                            )
+                        else:
+                            cop = self.producer.cop_at(outdoor_temp, part_load=True)
+                        attrs["current_cop"] = round(float(cop), 2)
+                    except Exception:
+                        attrs["current_cop"] = None
                 try:
                     derate = self.producer.derate_at(outdoor_temp)
                     attrs["capacity_derate_pct"] = round(float(derate) * 100.0, 1)
@@ -323,6 +404,9 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
             attrs["mode_lock"] = mode_lock
 
         else:
+            attrs["active_zones"] = (
+                sorted(p_dir.active_zones) if (p_dir and p_dir.active_zones) else []
+            )
             fuel_type = getattr(self.producer, "fuel_type", None)
             attrs["fuel_type"] = (
                 fuel_type.value if hasattr(fuel_type, "value") else str(fuel_type)
@@ -333,16 +417,36 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
                 attrs["rated_afue"] = rated_afue
 
             if p_type == ProducerType.MODULATING_BOILER:
+                reset_mode = getattr(self.producer, "effective_reset_mode", None)
+                attrs["reset_mode"] = (
+                    reset_mode.value
+                    if hasattr(reset_mode, "value")
+                    else str(reset_mode)
+                    if reset_mode is not None
+                    else None
+                )
                 attrs["has_outdoor_reset"] = getattr(
                     self.producer, "has_outdoor_reset", False
+                )
+                attrs["estimated_supply_temp_f"] = (
+                    p_dir.estimated_supply_temp_f if p_dir else None
                 )
                 attrs["estimated_return_temp_f"] = (
                     p_dir.estimated_return_temp_f if p_dir else None
                 )
+                attrs["estimated_load_btu"] = (
+                    p_dir.estimated_load_btu if p_dir else None
+                )
+                attrs["boiler_call_minutes"] = (
+                    p_dir.boiler_call_minutes if p_dir else None
+                )
                 attrs["estimated_efficiency"] = (
                     p_dir.estimated_efficiency if p_dir else None
                 )
-                attrs["condensing_state"] = p_dir.condensing_state if p_dir else None
+                cond_state = p_dir.condensing_state if p_dir else None
+                attrs["condensing_state"] = (
+                    cond_state.value if hasattr(cond_state, "value") else cond_state
+                )
 
         return attrs
 
@@ -374,6 +478,10 @@ class HvacFusionEstimatedCostRateSensor(HvacFusionSensorBase):
         """Return baseline cost rates and hourly savings comparisons."""
         est = self.manager.cost_estimates
         return {
+            "optimal_cost_per_hr": est.get("optimal_cost_per_hr"),
+            "comfort_overhead_cost_per_hr": est.get("comfort_overhead_cost_per_hr"),
+            "dispatch_status": est.get("dispatch_status"),
+            "dispatch_overhead_reason": est.get("dispatch_overhead_reason"),
             "fossil_fuel_baseline_cost_per_hr": est.get(
                 "fossil_fuel_baseline_cost_per_hr"
             ),
@@ -409,24 +517,43 @@ class HvacFusionEstimatedSavingsSensor(HvacFusionSensorBase, RestoreEntity):
         """Restore cumulative savings and baseline totals across restarts."""
         last_state = await self.async_get_last_state()
         if last_state is not None:
-            if last_state.state not in ("unknown", "unavailable", None):
+            if last_state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE, None):
                 try:
                     self.manager.cumulative_savings_vs_fossil_fuel = float(
                         last_state.state
                     )
                 except (ValueError, TypeError):
                     pass
+            monotonic_attrs = {
+                "cumulative_estimated_cost",
+                "cumulative_optimal_heating_cost",
+                "cumulative_comfort_overhead_cost",
+                "cumulative_fossil_fuel_baseline_cost",
+                "cumulative_heat_pump_baseline_cost",
+                "cumulative_gross_savings_vs_fossil_fuel",
+                "cumulative_gross_savings_vs_heat_pump",
+            }
             attr_map = {
                 "savings_vs_heat_pump_total": "cumulative_savings_vs_heat_pump",
                 "cumulative_estimated_cost": "cumulative_estimated_cost",
+                "cumulative_optimal_heating_cost": "cumulative_optimal_heating_cost",
+                "cumulative_comfort_overhead_cost": "cumulative_comfort_overhead_cost",
                 "cumulative_fossil_fuel_baseline_cost": "cumulative_fossil_fuel_baseline_cost",
                 "cumulative_heat_pump_baseline_cost": "cumulative_heat_pump_baseline_cost",
+                "cumulative_gross_savings_vs_fossil_fuel": "cumulative_gross_savings_vs_fossil_fuel",
+                "cumulative_gross_savings_vs_heat_pump": "cumulative_gross_savings_vs_heat_pump",
             }
             for attr_key, mgr_attr in attr_map.items():
                 val = last_state.attributes.get(attr_key)
                 if val is not None:
                     try:
-                        setattr(self.manager, mgr_attr, float(val))
+                        restored = float(val)
+                        current = float(getattr(self.manager, mgr_attr, 0.0))
+                        if mgr_attr in monotonic_attrs:
+                            merged = max(current, max(0.0, restored))
+                        else:
+                            merged = current if current != 0.0 else restored
+                        setattr(self.manager, mgr_attr, merged)
                     except (ValueError, TypeError):
                         pass
         await super().async_added_to_hass()
@@ -452,17 +579,37 @@ class HvacFusionEstimatedSavingsSensor(HvacFusionSensorBase, RestoreEntity):
             "cumulative_estimated_cost": round(
                 self.manager.cumulative_estimated_cost, 3
             ),
+            "cumulative_optimal_heating_cost": round(
+                float(getattr(self.manager, "cumulative_optimal_heating_cost", 0.0)), 3
+            ),
+            "cumulative_comfort_overhead_cost": round(
+                float(getattr(self.manager, "cumulative_comfort_overhead_cost", 0.0)), 3
+            ),
             "cumulative_fossil_fuel_baseline_cost": round(
                 self.manager.cumulative_fossil_fuel_baseline_cost, 3
             ),
             "cumulative_heat_pump_baseline_cost": round(
                 self.manager.cumulative_heat_pump_baseline_cost, 3
             ),
+            "cumulative_gross_savings_vs_fossil_fuel": round(
+                float(
+                    getattr(
+                        self.manager, "cumulative_gross_savings_vs_fossil_fuel", 0.0
+                    )
+                ),
+                3,
+            ),
+            "cumulative_gross_savings_vs_heat_pump": round(
+                float(
+                    getattr(self.manager, "cumulative_gross_savings_vs_heat_pump", 0.0)
+                ),
+                3,
+            ),
             "note": "Estimate based on space envelope heat-loss model and equipment profiles",
         }
 
 
-class HvacFusionCumulativeCostMatrixSensor(HvacFusionSensorBase):
+class HvacFusionCumulativeCostMatrixSensor(HvacFusionSensorBase, RestoreEntity):
     """Opt-in cumulative cost/savings matrix sensor (disabled by default)."""
 
     _attr_entity_registry_enabled_default = False
@@ -471,7 +618,14 @@ class HvacFusionCumulativeCostMatrixSensor(HvacFusionSensorBase):
     _attr_native_unit_of_measurement = "USD"
     _attr_suggested_display_precision = 3
 
-    def __init__(self, manager: Any, key: str, name: str, manager_attr: str) -> None:
+    def __init__(
+        self,
+        manager: Any,
+        key: str,
+        name: str,
+        manager_attr: str,
+        state_class: SensorStateClass = SensorStateClass.TOTAL,
+    ) -> None:
         """Initialize opt-in cumulative matrix sensor."""
         super().__init__(manager)
         coord_id = getattr(manager, "entry_id", None) or manager.conf.get(
@@ -481,11 +635,35 @@ class HvacFusionCumulativeCostMatrixSensor(HvacFusionSensorBase):
         self._attr_unique_id = f"{coord_id}_{key}"
         self._attr_name = name
         self._manager_attr = manager_attr
+        self._attr_state_class = state_class
+
+    async def async_added_to_hass(self) -> None:
+        """Restore cumulative value before writing initial state (prevents TOTAL_INCREASING reset)."""
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state not in (
+            STATE_UNKNOWN,
+            STATE_UNAVAILABLE,
+            None,
+        ):
+            try:
+                restored = float(last_state.state)
+                current = float(getattr(self.manager, self._manager_attr, 0.0))
+                if self._attr_state_class == SensorStateClass.TOTAL_INCREASING:
+                    merged = max(current, max(0.0, restored))
+                else:
+                    merged = current if current != 0.0 else restored
+                setattr(self.manager, self._manager_attr, merged)
+            except (ValueError, TypeError):
+                pass
+        await super().async_added_to_hass()
 
     @property
     def native_value(self) -> float:
         """Return cumulative USD value from manager."""
-        return round(float(getattr(self.manager, self._manager_attr, 0.0)), 3)
+        val = float(getattr(self.manager, self._manager_attr, 0.0))
+        if self._attr_state_class == SensorStateClass.TOTAL_INCREASING:
+            val = max(0.0, val)
+        return round(val, 3)
 
 
 class HvacFusionRateMatrixSensor(HvacFusionSensorBase):

@@ -1,6 +1,35 @@
 """Constants for the HVAC Fusion integration."""
 
+from enum import Enum
+
 DOMAIN = "hvac_fusion"
+
+
+class DispatchEfficiencyStatus(str, Enum):
+    """Economic efficiency classification of the current dispatch plan."""
+
+    OPTIMIZED = "optimized"
+    RAPID_RECOVERY = "rapid_recovery"
+    SUBOPTIMAL = "suboptimal"
+
+
+class ProducerStatus(str, Enum):
+    """Operational state reported by HvacFusionProducerSensor."""
+
+    IDLE = "idle"
+    HEATING = "heating"
+    COOLING = "cooling"
+    ACTIVE = "active"
+    LOCKED_OUT = "locked_out"
+
+
+class EmitterConfigType(str, Enum):
+    """Configured emitter hardware category in space config."""
+
+    MINI_SPLIT = "mini_split"
+    HYDRONIC = "hydronic"
+    FURNACE = "furnace"
+
 
 CONF_OUTDOOR_TEMPERATURE_ENTITY = "outdoor_temperature_entity"
 CONF_SOLAR_EXPORT_ENTITY = "solar_export_entity"
@@ -18,8 +47,23 @@ CONF_FUEL_TYPE = "fuel_type"
 CONF_HAS_OUTDOOR_RESET = "has_outdoor_reset"
 CONF_PRIMARY_FLOW_GPM = "primary_flow_gpm"
 CONF_HYDRONIC_TYPE = "hydronic_type"
+CONF_RESET_MODE = "reset_mode"
+CONF_DEMAND_RAMP_BASE_TEMP_F = "demand_ramp_base_temp_f"
+CONF_DEMAND_RAMP_RATE_F_PER_MIN = "demand_ramp_rate_f_per_min"
+CONF_DEMAND_RAMP_MAX_TEMP_F = "demand_ramp_max_temp_f"
+CONF_LOAD_FACTOR = "load_factor"
+CONF_HYDRONIC_ELEMENTS = "hydronic_elements"
+CONF_DESIGN_GPM = "design_gpm"
 CONF_HEAT_PUMP_SAFETY_BAND_F = "heat_pump_safety_band_f"
 DEFAULT_HEAT_PUMP_SAFETY_BAND_F = 5.0
+
+# Experimental prototype defaults (tuned to Burnham Alta 150 + UPS26-99F Speed II +
+# hybrid 1st-floor fin-tube/kickspaces; see Generalization Roadmap for future UI config).
+DEFAULT_BOILER_PRIMARY_FLOW_GPM = 14.0
+DEFAULT_DEMAND_RAMP_BASE_TEMP_F = 135.0
+DEFAULT_DEMAND_RAMP_RATE_F_PER_MIN = 0.5  # 10°F per 20 minutes continuous rate
+DEFAULT_DEMAND_RAMP_MAX_TEMP_F = 180.0
+DEFAULT_RAPID_RECOVERY_DURATION_MINUTES = 90
 
 CONF_PRODUCERS = "producers"
 CONF_SPACES = "spaces"
