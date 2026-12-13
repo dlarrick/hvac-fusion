@@ -1,6 +1,13 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { DEFAULT_SYSTEM_DIAGNOSTICS, HomeAssistant, SystemCardConfig } from './types';
+import {
+  DEFAULT_SYSTEM_DIAGNOSTICS,
+  DispatchEfficiencyStatus,
+  HomeAssistant,
+  ProducerState,
+  ProducerType,
+  SystemCardConfig
+} from './types';
 import './components/system-editor';
 
 @customElement('hvac-fusion-system-card')
@@ -128,9 +135,17 @@ export class HvacFusionSystemCard extends LitElement {
     return results;
   }
 
-  private formatCurrency(val: any, decimals = 2): string {
+  private parseFiniteNumber(val: any): number | null {
+    if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
+      return null;
+    }
     const num = Number(val);
-    if (val === null || val === undefined || Number.isNaN(num)) {
+    return Number.isFinite(num) ? num : null;
+  }
+
+  private formatCurrency(val: any, decimals = 2): string {
+    const num = this.parseFiniteNumber(val);
+    if (num === null) {
       return '—';
     }
     const abs = Math.abs(num).toFixed(decimals);
@@ -138,8 +153,8 @@ export class HvacFusionSystemCard extends LitElement {
   }
 
   private formatRate(val: any) {
-    const num = Number(val);
-    if (val === null || val === undefined || Number.isNaN(num)) {
+    const num = this.parseFiniteNumber(val);
+    if (num === null) {
       return '—';
     }
     const sign = num < 0 ? '-' : '';
@@ -322,6 +337,16 @@ export class HvacFusionSystemCard extends LitElement {
       margin-top: 2px;
     }
 
+    .kpi-sub.status-rapid {
+      color: #fb923c;
+      font-weight: 600;
+    }
+
+    .kpi-sub.status-suboptimal {
+      color: #fbbf24;
+      font-weight: 600;
+    }
+
     .baseline-pills {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -397,6 +422,10 @@ export class HvacFusionSystemCard extends LitElement {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .producer-sub.idle-muted {
+      opacity: 0.58;
     }
 
     /* Section 3: Diagnostics Pills */
@@ -475,46 +504,72 @@ export class HvacFusionSystemCard extends LitElement {
 
     let stateClass = 'state-idle';
     let icon = '⏸️';
-    if (stateStr === 'heating') {
+    if (stateStr === ProducerState.HEATING) {
       stateClass = 'state-heating';
       icon = '🔥';
-    } else if (stateStr === 'cooling') {
+    } else if (stateStr === ProducerState.COOLING) {
       stateClass = 'state-cooling';
       icon = '❄️';
-    } else if (stateStr === 'locked_out') {
+    } else if (stateStr === ProducerState.LOCKED_OUT) {
       stateClass = 'state-locked';
       icon = '🔒';
     }
 
+    const isHeatPump =
+      attrs.producer_type === ProducerType.INVERTER_HEAT_PUMP ||
+      attrs.current_cop !== undefined;
+
     const parts: string[] = [];
-    if (attrs.current_cop !== undefined && attrs.current_cop !== null) {
-      parts.push(`COP ${Number(attrs.current_cop).toFixed(2)}`);
+    if (isHeatPump) {
+      const copNum = this.parseFiniteNumber(attrs.current_cop);
+      if (copNum !== null) {
+        parts.push(`COP ${copNum.toFixed(2)}`);
+      } else if (stateStr === ProducerState.LOCKED_OUT) {
+        parts.push('Low-ambient lockout');
+      }
       if (attrs.mode_lock) {
         parts.push(`Mode: ${attrs.mode_lock}`);
       }
     } else {
-      if (attrs.estimated_return_temp_f !== undefined && attrs.estimated_return_temp_f !== null) {
-        parts.push(`Return ${attrs.estimated_return_temp_f}°F`);
+      const supplyNum = this.parseFiniteNumber(attrs.estimated_supply_temp_f);
+      const returnNum = this.parseFiniteNumber(attrs.estimated_return_temp_f);
+      if (supplyNum !== null && returnNum !== null) {
+        parts.push(`${Math.round(supplyNum)}° → ${Math.round(returnNum)}°F`);
+      } else if (supplyNum !== null) {
+        parts.push(`Supply ${Math.round(supplyNum)}°F`);
+      } else if (returnNum !== null) {
+        parts.push(`Return ${returnNum.toFixed(1)}°F`);
       }
-      if (attrs.estimated_efficiency !== undefined && attrs.estimated_efficiency !== null) {
-        parts.push(`${Math.round(Number(attrs.estimated_efficiency) * 100)}%`);
-      } else if (attrs.rated_afue !== undefined && attrs.rated_afue !== null) {
-        parts.push(`AFUE ${Math.round(Number(attrs.rated_afue) * 100)}%`);
+      const effNum = this.parseFiniteNumber(attrs.estimated_efficiency);
+      const afueNum = this.parseFiniteNumber(attrs.rated_afue);
+      if (effNum !== null) {
+        parts.push(`${Math.round(effNum * 100)}%`);
+      } else if (afueNum !== null) {
+        parts.push(`AFUE ${Math.round(afueNum * 100)}%`);
       }
       if (attrs.condensing_state) {
         parts.push(String(attrs.condensing_state).replace(/_/g, ' '));
       }
+      const callMins = this.parseFiniteNumber(attrs.boiler_call_minutes);
+      if (stateStr === ProducerState.HEATING && callMins !== null && callMins >= 1) {
+        parts.push(`${Math.round(callMins)}m`);
+      }
     }
 
     const subText = parts.length > 0 ? parts.join(' • ') : 'Standby';
+    const isIdleBoiler = stateStr === ProducerState.IDLE && !isHeatPump;
+    const titleDetail =
+      isIdleBoiler && parts.length > 0
+        ? `${rawName}: ${stateLabel} (Projected next call: ${subText})`
+        : `${rawName}: ${stateLabel} (${subText})`;
 
     return html`
-      <div class="producer-pill" title="${rawName}: ${stateLabel} (${subText})">
+      <div class="producer-pill" title="${titleDetail}">
         <div class="producer-top">
           <span class="producer-name">${icon} ${rawName}</span>
           <span class="producer-state ${stateClass}">${stateLabel}</span>
         </div>
-        <div class="producer-sub">${subText}</div>
+        <div class="producer-sub ${isIdleBoiler ? 'idle-muted' : ''}">${subText}</div>
       </div>
     `;
   }
@@ -532,6 +587,20 @@ export class HvacFusionSystemCard extends LitElement {
       const rawPhase = xoverAttrs.system_phase || 'unknown';
       const label = String(rawPhase).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
       pills.push(pill('System Phase', label));
+    }
+
+    if (this.shouldShowAttribute('dispatch_overhead_reason')) {
+      const reason = rateAttrs.dispatch_overhead_reason;
+      const overhead = this.parseFiniteNumber(rateAttrs.comfort_overhead_cost_per_hr) ?? 0;
+      if (reason) {
+        const suffix =
+          overhead >= 0.0005
+            ? ` (+$${overhead.toFixed(overhead < 0.01 ? 3 : 2)}/h)`
+            : '';
+        pills.push(pill('Dispatch Overhead', `${String(reason)}${suffix}`, '#fbbf24'));
+      } else if (rateAttrs.dispatch_status === DispatchEfficiencyStatus.OPTIMIZED) {
+        pills.push(pill('Dispatch Overhead', 'None (Optimal)', '#34d399'));
+      }
     }
 
     if (this.shouldShowAttribute('break_even_cop')) {
@@ -598,28 +667,27 @@ export class HvacFusionSystemCard extends LitElement {
     const title = this.config.title || 'HVAC Fusion';
     const advisoryOnly = xoverAttrs.advisory_only === true;
     const ctrl = xoverAttrs.control_enabled;
-    const controlBadgeText = advisoryOnly
-      ? 'Advisory'
-      : ctrl === true
-        ? 'Autonomous'
-        : ctrl === false
-          ? 'Dry Run'
-          : 'Unknown';
-    const controlBadgeClass = advisoryOnly
-      ? 'badge-advisory'
-      : ctrl === true
-        ? 'badge-auto'
-        : ctrl === false
-          ? 'badge-dry'
-          : 'badge-load';
+    const controlBadgeText =
+      ctrl === false
+        ? 'Dry Run'
+        : advisoryOnly
+          ? 'Advisory'
+          : ctrl === true
+            ? 'Autonomous'
+            : 'Unknown';
+    const controlBadgeClass =
+      ctrl === false
+        ? 'badge-dry'
+        : advisoryOnly
+          ? 'badge-advisory'
+          : ctrl === true
+            ? 'badge-auto'
+            : 'badge-load';
 
-    const xoverTemp = Number(xoverState?.state);
-    const xoverText =
-      xoverState && !Number.isNaN(xoverTemp) ? `${xoverTemp.toFixed(1)} °F` : 'N/A';
-    const copStar =
-      typeof xoverAttrs.break_even_cop === 'number'
-        ? ` (COP* ${xoverAttrs.break_even_cop.toFixed(2)})`
-        : '';
+    const xoverTemp = this.parseFiniteNumber(xoverState?.state);
+    const xoverText = xoverTemp !== null ? `${xoverTemp.toFixed(1)} °F` : 'N/A';
+    const copStarVal = this.parseFiniteNumber(xoverAttrs.break_even_cop);
+    const copStar = copStarVal !== null ? ` (COP* ${copStarVal.toFixed(2)})` : '';
 
     const rateState = this.getCostRateState();
     const rateAttrs = rateState?.attributes || {};
@@ -627,29 +695,42 @@ export class HvacFusionSystemCard extends LitElement {
     const savingsAttrs = savingsState?.attributes || {};
 
     const hasCostData = Boolean(rateState || savingsState);
-    const heatLossBtu = rateAttrs.total_heat_loss_btu_per_hr;
+    const heatLossBtu = this.parseFiniteNumber(rateAttrs.total_heat_loss_btu_per_hr);
     const producers = this.config.show_producers !== false ? this.getProducerStates() : [];
 
-    const fossilSavedTotal = savingsAttrs.savings_vs_fossil_fuel_total ?? savingsState?.state;
-    const hpSavedTotal = savingsAttrs.savings_vs_heat_pump_total;
     const fossilSavedHr = rateAttrs.savings_vs_fossil_fuel_per_hr ?? savingsAttrs.savings_vs_fossil_fuel_per_hr;
     const hpSavedHr = rateAttrs.savings_vs_heat_pump_per_hr ?? savingsAttrs.savings_vs_heat_pump_per_hr;
 
-    const fossilNum = Number(fossilSavedHr);
-    const hpNum = Number(hpSavedHr);
+    const fossilNum = this.parseFiniteNumber(fossilSavedHr);
+    const hpNum = this.parseFiniteNumber(hpSavedHr);
+
+    const rateValNum = this.parseFiniteNumber(rateState?.state);
+    const dispatchStatus = String(
+      rateAttrs.dispatch_status || DispatchEfficiencyStatus.OPTIMIZED
+    ).toLowerCase();
+    const overheadHr = this.parseFiniteNumber(rateAttrs.comfort_overhead_cost_per_hr) ?? 0;
+    const hasOverhead = overheadHr >= 0.0005;
+    const overheadText = hasOverhead
+      ? ` (+$${overheadHr.toFixed(overheadHr < 0.01 ? 3 : 2)}/h)`
+      : '';
+    let rateSubLabel = rateValNum !== null ? 'Optimized' : '—';
+    let rateSubClass = '';
+    if (rateValNum !== null) {
+      if (dispatchStatus === DispatchEfficiencyStatus.RAPID_RECOVERY) {
+        rateSubLabel = `Rapid Recovery${overheadText}`;
+        rateSubClass = 'status-rapid';
+      } else if (dispatchStatus === DispatchEfficiencyStatus.SUBOPTIMAL) {
+        rateSubLabel = `Sub-optimal${overheadText}`;
+        rateSubClass = 'status-suboptimal';
+      }
+    }
+    const optimalRateVal = rateAttrs.optimal_cost_per_hr ?? rateState?.state;
+    const optimalPillLabel = hasOverhead ? 'Optimal:' : 'Optimized:';
 
     const formatSavingsPct = (savedVal: any, baselineVal: any): string => {
-      const saved = Number(savedVal);
-      const base = Number(baselineVal);
-      if (
-        savedVal === undefined ||
-        savedVal === null ||
-        baselineVal === undefined ||
-        baselineVal === null ||
-        Number.isNaN(saved) ||
-        Number.isNaN(base) ||
-        base <= 0
-      ) {
+      const saved = this.parseFiniteNumber(savedVal);
+      const base = this.parseFiniteNumber(baselineVal);
+      if (saved === null || base === null || base <= 0) {
         return '—';
       }
       const pct = (saved / base) * 100;
@@ -691,18 +772,18 @@ export class HvacFusionSystemCard extends LitElement {
                   <div class="kpi-tile">
                     <div class="kpi-label">Current Rate</div>
                     <div class="kpi-value">${this.formatRate(rateState?.state)}</div>
-                    <div class="kpi-sub">Optimized</div>
+                    <div class="kpi-sub ${rateSubClass}">${rateSubLabel}</div>
                   </div>
                   <div class="kpi-tile">
                     <div class="kpi-label">Saving vs Fossil Fuel</div>
-                    <div class="kpi-value ${!Number.isNaN(fossilNum) ? (fossilNum > 0 ? 'positive' : fossilNum < 0 ? 'negative' : '') : ''}">
+                    <div class="kpi-value ${fossilNum !== null ? (fossilNum > 0 ? 'positive' : fossilNum < 0 ? 'negative' : '') : ''}">
                       ${this.formatRate(fossilSavedHr)}
                     </div>
                     <div class="kpi-sub">${formatSavingsPct(fossilSavedHr, rateAttrs.fossil_fuel_baseline_cost_per_hr)}</div>
                   </div>
                   <div class="kpi-tile">
                     <div class="kpi-label">Saving vs Heat Pump</div>
-                    <div class="kpi-value ${!Number.isNaN(hpNum) ? (hpNum > 0 ? 'positive' : hpNum < 0 ? 'negative' : '') : ''}">
+                    <div class="kpi-value ${hpNum !== null ? (hpNum > 0 ? 'positive' : hpNum < 0 ? 'negative' : '') : ''}">
                       ${this.formatRate(hpSavedHr)}
                     </div>
                     <div class="kpi-sub">${formatSavingsPct(hpSavedHr, rateAttrs.heat_pump_baseline_cost_per_hr)}</div>
@@ -710,8 +791,8 @@ export class HvacFusionSystemCard extends LitElement {
                 </div>
                 <div class="baseline-pills">
                   <div class="diag-pill">
-                    <span class="diag-label">Optimized:</span>
-                    <span class="diag-value">${this.formatRate(rateState?.state)}</span>
+                    <span class="diag-label">${optimalPillLabel}</span>
+                    <span class="diag-value">${this.formatRate(optimalRateVal)}</span>
                   </div>
                   <div class="diag-pill">
                     <span class="diag-label">Fossil Fuel:</span>

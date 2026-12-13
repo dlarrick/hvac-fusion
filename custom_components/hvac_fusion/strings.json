@@ -411,6 +411,18 @@
       "estimated_heat_pump_baseline_cost": {
         "name": "Estimated heat pump baseline cost"
       },
+      "estimated_optimal_heating_cost": {
+        "name": "Estimated optimal heating cost"
+      },
+      "estimated_comfort_overhead_cost": {
+        "name": "Estimated comfort overhead cost"
+      },
+      "estimated_positive_savings_vs_fossil_fuel": {
+        "name": "Estimated positive savings vs fossil fuel"
+      },
+      "estimated_positive_savings_vs_heat_pump": {
+        "name": "Estimated positive savings vs heat pump"
+      },
       "estimated_fossil_fuel_baseline_cost_rate": {
         "name": "Estimated fossil fuel baseline cost rate"
       },

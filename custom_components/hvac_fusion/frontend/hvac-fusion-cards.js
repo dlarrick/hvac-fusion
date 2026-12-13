@@ -618,15 +618,33 @@ const DAY_LABELS = {
   saturday: { short: "Sat", full: "Saturday" },
   sunday: { short: "Sun", full: "Sunday" }
 };
+const DispatchEfficiencyStatus = {
+  OPTIMIZED: "optimized",
+  RAPID_RECOVERY: "rapid_recovery",
+  SUBOPTIMAL: "suboptimal"
+};
+const ProducerState = {
+  IDLE: "idle",
+  HEATING: "heating",
+  COOLING: "cooling",
+  ACTIVE: "active",
+  LOCKED_OUT: "locked_out"
+};
+const ProducerType = {
+  INVERTER_HEAT_PUMP: "inverter_heat_pump",
+  MODULATING_BOILER: "modulating_boiler"
+};
 const DEFAULT_STATUS_DIAGNOSTICS = [
   "phase",
   "active_producer",
+  "rapid_recovery",
   "economic_crossover_temp",
   "explanation",
   "window_open"
 ];
 const DEFAULT_SYSTEM_DIAGNOSTICS = [
   "system_phase",
+  "dispatch_overhead_reason",
   "control_enabled",
   "heat_pump",
   "auxiliary_producer"
@@ -3319,6 +3337,18 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
                   <label class="checkbox-item">
                     <input
                       type="checkbox"
+                      ?checked=${selectedAttrs.includes("rapid_recovery")}
+                      @change=${(e2) => this._toggleDiagnosticAttribute(
+      "rapid_recovery",
+      e2.target.checked
+    )}
+                    />
+                    <span>Rapid Recovery (All-sources recovery override status)</span>
+                  </label>
+
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
                       ?checked=${selectedAttrs.includes("economic_crossover_temp")}
                       @change=${(e2) => this._toggleDiagnosticAttribute(
       "economic_crossover_temp",
@@ -3716,8 +3746,10 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     this.selectedDayIndex = (this.selectedDayIndex + offset + 7) % 7;
   }
   async triggerComfortBoost(feeling) {
-    var _a2;
-    if (!this.hass || !((_a2 = this.config) == null ? void 0 : _a2.entity)) return;
+    var _a2, _b, _c;
+    if (!this.hass || !((_a2 = this.config) == null ? void 0 : _a2.entity) || !((_c = (_b = this.hass.services) == null ? void 0 : _b.hvac_fusion) == null ? void 0 : _c.comfort_boost)) {
+      return;
+    }
     try {
       await this.hass.callService("hvac_fusion", "comfort_boost", {
         entity_id: this.config.entity,
@@ -3731,8 +3763,10 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     }
   }
   async clearComfortBoost() {
-    var _a2;
-    if (!this.hass || !((_a2 = this.config) == null ? void 0 : _a2.entity)) return;
+    var _a2, _b, _c;
+    if (!this.hass || !((_a2 = this.config) == null ? void 0 : _a2.entity) || !((_c = (_b = this.hass.services) == null ? void 0 : _b.hvac_fusion) == null ? void 0 : _c.clear_comfort_boost)) {
+      return;
+    }
     try {
       await this.hass.callService("hvac_fusion", "clear_comfort_boost", {
         entity_id: this.config.entity
@@ -3742,7 +3776,7 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     }
   }
   render() {
-    var _a2, _b, _c, _d;
+    var _a2, _b, _c, _d, _e, _f, _g, _h, _i;
     if (!((_a2 = this.config) == null ? void 0 : _a2.entity)) {
       return b`
         <ha-card>
@@ -3756,6 +3790,9 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     const friendlyName = this.config.title || ((_c = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _c.friendly_name) || this.config.entity.replace("climate.", "").replace(/_/g, " ");
     const currentBoost = Number(((_d = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _d.current_boost) || 0);
     const hasBoost = Math.abs(currentBoost) >= 0.1;
+    const rapidRecoveryActive = Boolean((_e = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _e.rapid_recovery);
+    const rapidRemaining = (_f = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _f.rapid_recovery_remaining_minutes;
+    const rapidChipTitle = rapidRemaining !== void 0 && rapidRemaining !== null ? `Rapid Recovery active (${rapidRemaining}m remaining)` : "Rapid Recovery active (all viable heat sources)";
     const selectedDay = DAYS_OF_WEEK[this.selectedDayIndex];
     const dayLabel = DAY_LABELS[selectedDay];
     const todayIndex = ((/* @__PURE__ */ new Date()).getDay() + 6) % 7;
@@ -3776,6 +3813,11 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
             >
               ${this.isManual ? "⚠️ Manual Hold" : `🎯 ${this.currentPresetMode}`}
             </span>
+            ${rapidRecoveryActive ? b`
+                  <span class="rapid-chip" title="${rapidChipTitle}">
+                    ⚡ Rapid Recovery
+                  </span>
+                ` : ""}
           </div>
 
           <!-- Day Navigation -->
@@ -3858,7 +3900,7 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
             ` : ""}
 
         <!-- Section 2: Comfort Boost Toolbar -->
-        ${this.config.show_boost !== false ? b`
+        ${this.config.show_boost !== false && Boolean((_i = (_h = (_g = this.hass) == null ? void 0 : _g.services) == null ? void 0 : _h.hvac_fusion) == null ? void 0 : _i.comfort_boost) ? b`
               <div class="boost-section">
                 <div class="boost-header">
                   <span class="boost-title">🕒 Temporary Comfort Bump</span>
@@ -3940,6 +3982,19 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
       const producers = Array.isArray(attrs.active_producers) ? attrs.active_producers : attrs.active_producer ? String(attrs.active_producer).split(",").map((p2) => p2.trim()).filter(Boolean) : [];
       const label = producers.length > 1 ? "Active Producers" : "Active Producer";
       pills.push(pill(label, producers.length > 0 ? producers.join(", ") : "None (Idle)"));
+    }
+    if (this.shouldShowAttribute("rapid_recovery")) {
+      const isRapid = Boolean(attrs.rapid_recovery);
+      const isSupp = Boolean(attrs.supplemental_active);
+      const rem = attrs.rapid_recovery_remaining_minutes;
+      if (isRapid) {
+        const suffix = typeof rem === "number" ? ` (${rem}m left)` : "";
+        pills.push(pill("Rapid Recovery", `⚡ Active${suffix}`, "#fb923c"));
+      } else if (isSupp) {
+        pills.push(pill("Rapid Recovery", "Off (Supplemental Active)", "#fbbf24"));
+      } else {
+        pills.push(pill("Rapid Recovery", "Off"));
+      }
     }
     if (this.shouldShowAttribute("economic_crossover_temp")) {
       const xover = attrs.economic_crossover_temp;
@@ -4037,6 +4092,21 @@ _HvacFusionStatusCard.styles = i$3`
       background: rgba(245, 158, 11, 0.15);
       color: #f59e0b;
       border-color: rgba(245, 158, 11, 0.3);
+    }
+
+    .rapid-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 9999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      background: rgba(251, 146, 60, 0.16);
+      color: #fb923c;
+      border: 1px solid rgba(251, 146, 60, 0.35);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .day-nav {
@@ -4446,6 +4516,7 @@ var __decorateClass$1 = (decorators, target, key, kind) => {
 };
 const AVAILABLE_SYSTEM_DIAGNOSTICS = [
   { key: "system_phase", label: "System Phase" },
+  { key: "dispatch_overhead_reason", label: "Dispatch Overhead / Sub-optimal Reason" },
   { key: "break_even_cop", label: "Break-Even COP" },
   { key: "control_enabled", label: "Control Mode (Autonomous / Dry Run)" },
   { key: "heat_pump", label: "Primary Heat Pump ID" },
@@ -4784,17 +4855,24 @@ let HvacFusionSystemCard = class extends i {
     }
     return results;
   }
-  formatCurrency(val, decimals = 2) {
+  parseFiniteNumber(val) {
+    if (val === null || val === void 0 || val === "" || typeof val === "boolean") {
+      return null;
+    }
     const num = Number(val);
-    if (val === null || val === void 0 || Number.isNaN(num)) {
+    return Number.isFinite(num) ? num : null;
+  }
+  formatCurrency(val, decimals = 2) {
+    const num = this.parseFiniteNumber(val);
+    if (num === null) {
       return "—";
     }
     const abs = Math.abs(num).toFixed(decimals);
     return num < 0 ? `-$${abs}` : `$${abs}`;
   }
   formatRate(val) {
-    const num = Number(val);
-    if (val === null || val === void 0 || Number.isNaN(num)) {
+    const num = this.parseFiniteNumber(val);
+    if (num === null) {
       return "—";
     }
     const sign = num < 0 ? "-" : "";
@@ -4818,43 +4896,63 @@ let HvacFusionSystemCard = class extends i {
     const stateLabel = stateStr.replace(/_/g, " ").replace(/\b\w/g, (c2) => c2.toUpperCase());
     let stateClass = "state-idle";
     let icon = "⏸️";
-    if (stateStr === "heating") {
+    if (stateStr === ProducerState.HEATING) {
       stateClass = "state-heating";
       icon = "🔥";
-    } else if (stateStr === "cooling") {
+    } else if (stateStr === ProducerState.COOLING) {
       stateClass = "state-cooling";
       icon = "❄️";
-    } else if (stateStr === "locked_out") {
+    } else if (stateStr === ProducerState.LOCKED_OUT) {
       stateClass = "state-locked";
       icon = "🔒";
     }
+    const isHeatPump = attrs.producer_type === ProducerType.INVERTER_HEAT_PUMP || attrs.current_cop !== void 0;
     const parts = [];
-    if (attrs.current_cop !== void 0 && attrs.current_cop !== null) {
-      parts.push(`COP ${Number(attrs.current_cop).toFixed(2)}`);
+    if (isHeatPump) {
+      const copNum = this.parseFiniteNumber(attrs.current_cop);
+      if (copNum !== null) {
+        parts.push(`COP ${copNum.toFixed(2)}`);
+      } else if (stateStr === ProducerState.LOCKED_OUT) {
+        parts.push("Low-ambient lockout");
+      }
       if (attrs.mode_lock) {
         parts.push(`Mode: ${attrs.mode_lock}`);
       }
     } else {
-      if (attrs.estimated_return_temp_f !== void 0 && attrs.estimated_return_temp_f !== null) {
-        parts.push(`Return ${attrs.estimated_return_temp_f}°F`);
+      const supplyNum = this.parseFiniteNumber(attrs.estimated_supply_temp_f);
+      const returnNum = this.parseFiniteNumber(attrs.estimated_return_temp_f);
+      if (supplyNum !== null && returnNum !== null) {
+        parts.push(`${Math.round(supplyNum)}° → ${Math.round(returnNum)}°F`);
+      } else if (supplyNum !== null) {
+        parts.push(`Supply ${Math.round(supplyNum)}°F`);
+      } else if (returnNum !== null) {
+        parts.push(`Return ${returnNum.toFixed(1)}°F`);
       }
-      if (attrs.estimated_efficiency !== void 0 && attrs.estimated_efficiency !== null) {
-        parts.push(`${Math.round(Number(attrs.estimated_efficiency) * 100)}%`);
-      } else if (attrs.rated_afue !== void 0 && attrs.rated_afue !== null) {
-        parts.push(`AFUE ${Math.round(Number(attrs.rated_afue) * 100)}%`);
+      const effNum = this.parseFiniteNumber(attrs.estimated_efficiency);
+      const afueNum = this.parseFiniteNumber(attrs.rated_afue);
+      if (effNum !== null) {
+        parts.push(`${Math.round(effNum * 100)}%`);
+      } else if (afueNum !== null) {
+        parts.push(`AFUE ${Math.round(afueNum * 100)}%`);
       }
       if (attrs.condensing_state) {
         parts.push(String(attrs.condensing_state).replace(/_/g, " "));
       }
+      const callMins = this.parseFiniteNumber(attrs.boiler_call_minutes);
+      if (stateStr === ProducerState.HEATING && callMins !== null && callMins >= 1) {
+        parts.push(`${Math.round(callMins)}m`);
+      }
     }
     const subText = parts.length > 0 ? parts.join(" • ") : "Standby";
+    const isIdleBoiler = stateStr === ProducerState.IDLE && !isHeatPump;
+    const titleDetail = isIdleBoiler && parts.length > 0 ? `${rawName}: ${stateLabel} (Projected next call: ${subText})` : `${rawName}: ${stateLabel} (${subText})`;
     return b`
-      <div class="producer-pill" title="${rawName}: ${stateLabel} (${subText})">
+      <div class="producer-pill" title="${titleDetail}">
         <div class="producer-top">
           <span class="producer-name">${icon} ${rawName}</span>
           <span class="producer-state ${stateClass}">${stateLabel}</span>
         </div>
-        <div class="producer-sub">${subText}</div>
+        <div class="producer-sub ${isIdleBoiler ? "idle-muted" : ""}">${subText}</div>
       </div>
     `;
   }
@@ -4870,6 +4968,16 @@ let HvacFusionSystemCard = class extends i {
       const rawPhase = xoverAttrs.system_phase || "unknown";
       const label = String(rawPhase).replace(/_/g, " ").replace(/\b\w/g, (c2) => c2.toUpperCase());
       pills.push(pill("System Phase", label));
+    }
+    if (this.shouldShowAttribute("dispatch_overhead_reason")) {
+      const reason = rateAttrs.dispatch_overhead_reason;
+      const overhead = this.parseFiniteNumber(rateAttrs.comfort_overhead_cost_per_hr) ?? 0;
+      if (reason) {
+        const suffix = overhead >= 5e-4 ? ` (+$${overhead.toFixed(overhead < 0.01 ? 3 : 2)}/h)` : "";
+        pills.push(pill("Dispatch Overhead", `${String(reason)}${suffix}`, "#fbbf24"));
+      } else if (rateAttrs.dispatch_status === DispatchEfficiencyStatus.OPTIMIZED) {
+        pills.push(pill("Dispatch Overhead", "None (Optimal)", "#34d399"));
+      }
     }
     if (this.shouldShowAttribute("break_even_cop")) {
       const cop = xoverAttrs.break_even_cop;
@@ -4915,28 +5023,47 @@ let HvacFusionSystemCard = class extends i {
     const title = this.config.title || "HVAC Fusion";
     const advisoryOnly = xoverAttrs.advisory_only === true;
     const ctrl = xoverAttrs.control_enabled;
-    const controlBadgeText = advisoryOnly ? "Advisory" : ctrl === true ? "Autonomous" : ctrl === false ? "Dry Run" : "Unknown";
-    const controlBadgeClass = advisoryOnly ? "badge-advisory" : ctrl === true ? "badge-auto" : ctrl === false ? "badge-dry" : "badge-load";
-    const xoverTemp = Number(xoverState == null ? void 0 : xoverState.state);
-    const xoverText = xoverState && !Number.isNaN(xoverTemp) ? `${xoverTemp.toFixed(1)} °F` : "N/A";
-    const copStar = typeof xoverAttrs.break_even_cop === "number" ? ` (COP* ${xoverAttrs.break_even_cop.toFixed(2)})` : "";
+    const controlBadgeText = ctrl === false ? "Dry Run" : advisoryOnly ? "Advisory" : ctrl === true ? "Autonomous" : "Unknown";
+    const controlBadgeClass = ctrl === false ? "badge-dry" : advisoryOnly ? "badge-advisory" : ctrl === true ? "badge-auto" : "badge-load";
+    const xoverTemp = this.parseFiniteNumber(xoverState == null ? void 0 : xoverState.state);
+    const xoverText = xoverTemp !== null ? `${xoverTemp.toFixed(1)} °F` : "N/A";
+    const copStarVal = this.parseFiniteNumber(xoverAttrs.break_even_cop);
+    const copStar = copStarVal !== null ? ` (COP* ${copStarVal.toFixed(2)})` : "";
     const rateState = this.getCostRateState();
     const rateAttrs = (rateState == null ? void 0 : rateState.attributes) || {};
     const savingsState = this.getSavingsState();
     const savingsAttrs = (savingsState == null ? void 0 : savingsState.attributes) || {};
     const hasCostData = Boolean(rateState || savingsState);
-    const heatLossBtu = rateAttrs.total_heat_loss_btu_per_hr;
+    const heatLossBtu = this.parseFiniteNumber(rateAttrs.total_heat_loss_btu_per_hr);
     const producers = this.config.show_producers !== false ? this.getProducerStates() : [];
-    savingsAttrs.savings_vs_fossil_fuel_total ?? (savingsState == null ? void 0 : savingsState.state);
-    savingsAttrs.savings_vs_heat_pump_total;
     const fossilSavedHr = rateAttrs.savings_vs_fossil_fuel_per_hr ?? savingsAttrs.savings_vs_fossil_fuel_per_hr;
     const hpSavedHr = rateAttrs.savings_vs_heat_pump_per_hr ?? savingsAttrs.savings_vs_heat_pump_per_hr;
-    const fossilNum = Number(fossilSavedHr);
-    const hpNum = Number(hpSavedHr);
+    const fossilNum = this.parseFiniteNumber(fossilSavedHr);
+    const hpNum = this.parseFiniteNumber(hpSavedHr);
+    const rateValNum = this.parseFiniteNumber(rateState == null ? void 0 : rateState.state);
+    const dispatchStatus = String(
+      rateAttrs.dispatch_status || DispatchEfficiencyStatus.OPTIMIZED
+    ).toLowerCase();
+    const overheadHr = this.parseFiniteNumber(rateAttrs.comfort_overhead_cost_per_hr) ?? 0;
+    const hasOverhead = overheadHr >= 5e-4;
+    const overheadText = hasOverhead ? ` (+$${overheadHr.toFixed(overheadHr < 0.01 ? 3 : 2)}/h)` : "";
+    let rateSubLabel = rateValNum !== null ? "Optimized" : "—";
+    let rateSubClass = "";
+    if (rateValNum !== null) {
+      if (dispatchStatus === DispatchEfficiencyStatus.RAPID_RECOVERY) {
+        rateSubLabel = `Rapid Recovery${overheadText}`;
+        rateSubClass = "status-rapid";
+      } else if (dispatchStatus === DispatchEfficiencyStatus.SUBOPTIMAL) {
+        rateSubLabel = `Sub-optimal${overheadText}`;
+        rateSubClass = "status-suboptimal";
+      }
+    }
+    const optimalRateVal = rateAttrs.optimal_cost_per_hr ?? (rateState == null ? void 0 : rateState.state);
+    const optimalPillLabel = hasOverhead ? "Optimal:" : "Optimized:";
     const formatSavingsPct = (savedVal, baselineVal) => {
-      const saved = Number(savedVal);
-      const base = Number(baselineVal);
-      if (savedVal === void 0 || savedVal === null || baselineVal === void 0 || baselineVal === null || Number.isNaN(saved) || Number.isNaN(base) || base <= 0) {
+      const saved = this.parseFiniteNumber(savedVal);
+      const base = this.parseFiniteNumber(baselineVal);
+      if (saved === null || base === null || base <= 0) {
         return "—";
       }
       const pct = saved / base * 100;
@@ -4974,18 +5101,18 @@ let HvacFusionSystemCard = class extends i {
                   <div class="kpi-tile">
                     <div class="kpi-label">Current Rate</div>
                     <div class="kpi-value">${this.formatRate(rateState == null ? void 0 : rateState.state)}</div>
-                    <div class="kpi-sub">Optimized</div>
+                    <div class="kpi-sub ${rateSubClass}">${rateSubLabel}</div>
                   </div>
                   <div class="kpi-tile">
                     <div class="kpi-label">Saving vs Fossil Fuel</div>
-                    <div class="kpi-value ${!Number.isNaN(fossilNum) ? fossilNum > 0 ? "positive" : fossilNum < 0 ? "negative" : "" : ""}">
+                    <div class="kpi-value ${fossilNum !== null ? fossilNum > 0 ? "positive" : fossilNum < 0 ? "negative" : "" : ""}">
                       ${this.formatRate(fossilSavedHr)}
                     </div>
                     <div class="kpi-sub">${formatSavingsPct(fossilSavedHr, rateAttrs.fossil_fuel_baseline_cost_per_hr)}</div>
                   </div>
                   <div class="kpi-tile">
                     <div class="kpi-label">Saving vs Heat Pump</div>
-                    <div class="kpi-value ${!Number.isNaN(hpNum) ? hpNum > 0 ? "positive" : hpNum < 0 ? "negative" : "" : ""}">
+                    <div class="kpi-value ${hpNum !== null ? hpNum > 0 ? "positive" : hpNum < 0 ? "negative" : "" : ""}">
                       ${this.formatRate(hpSavedHr)}
                     </div>
                     <div class="kpi-sub">${formatSavingsPct(hpSavedHr, rateAttrs.heat_pump_baseline_cost_per_hr)}</div>
@@ -4993,8 +5120,8 @@ let HvacFusionSystemCard = class extends i {
                 </div>
                 <div class="baseline-pills">
                   <div class="diag-pill">
-                    <span class="diag-label">Optimized:</span>
-                    <span class="diag-value">${this.formatRate(rateState == null ? void 0 : rateState.state)}</span>
+                    <span class="diag-label">${optimalPillLabel}</span>
+                    <span class="diag-value">${this.formatRate(optimalRateVal)}</span>
                   </div>
                   <div class="diag-pill">
                     <span class="diag-label">Fossil Fuel:</span>
@@ -5206,6 +5333,16 @@ HvacFusionSystemCard.styles = i$3`
       margin-top: 2px;
     }
 
+    .kpi-sub.status-rapid {
+      color: #fb923c;
+      font-weight: 600;
+    }
+
+    .kpi-sub.status-suboptimal {
+      color: #fbbf24;
+      font-weight: 600;
+    }
+
     .baseline-pills {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -5281,6 +5418,10 @@ HvacFusionSystemCard.styles = i$3`
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .producer-sub.idle-muted {
+      opacity: 0.58;
     }
 
     /* Section 3: Diagnostics Pills */
@@ -5453,6 +5594,9 @@ export {
   DAYS_OF_WEEK,
   DAY_LABELS,
   DEFAULT_STATUS_DIAGNOSTICS,
-  DEFAULT_SYSTEM_DIAGNOSTICS
+  DEFAULT_SYSTEM_DIAGNOSTICS,
+  DispatchEfficiencyStatus,
+  ProducerState,
+  ProducerType
 };
 //# sourceMappingURL=hvac-fusion-cards.js.map

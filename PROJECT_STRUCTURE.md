@@ -58,10 +58,12 @@ hvac-fusion/
 │       ├── types.ts                  # TypeScript interfaces (HA entities, schedules, cards, presets)
 │       ├── schedule-preset-card.ts   # custom:schedule-preset-card (7-day schedule grid editor)
 │       ├── hvac-fusion-status-card.ts# custom:hvac-fusion-status-card (24h schedule, comfort bump, diagnostics)
+│       ├── hvac-fusion-system-card.ts# custom:hvac-fusion-system-card (central plant crossover, costs, producers)
 │       ├── components/
 │       │   ├── card-editor.ts        # Visual card editor for custom:schedule-preset-card
 │       │   ├── preset-dialog.ts      # Modal dialog for editing schedule timeblocks and setpoints
-│       │   └── status-editor.ts      # Visual card editor for custom:hvac-fusion-status-card
+│       │   ├── status-editor.ts      # Visual card editor for custom:hvac-fusion-status-card
+│       │   └── system-editor.ts      # Visual card editor for custom:hvac-fusion-system-card
 │       ├── services/
 │       │   └── ha-schedule.ts        # WebSocket service abstraction for Home Assistant schedule entities
 │       └── utils/
@@ -76,6 +78,7 @@ hvac-fusion/
     ├── test_config_flow.py           # Form navigation, validation, CRUD for producers/spaces/tariffs
     ├── test_cycling.py               # Setpoint clamping detection & hysteresis cycling
     ├── test_manager.py               # Manager lifecycle, topology generation, tariff sensors
+    ├── test_rapid_recovery_and_hydronics.py # Rapid all-sources recovery, boiler call-duration ramp, topology defaults
     ├── test_sensor.py                # Diagnostic sensor state and attribute updates
     └── test_sensor_unavailable.py    # Graceful fallback on unavailable/unknown entity sensors
 ```
@@ -100,15 +103,16 @@ Each living space configured in HVAC Fusion is exposed as a virtual `climate` en
 * Supports `HEAT_COOL`, `HEAT`, `COOL`, and `OFF`.
 * Maps preset modes to Home Assistant `schedule` entities or manual overrides.
 * Restores active preset modes and target temperature setpoints across Home Assistant restarts via `RestoreEntity` (`async_get_last_state`).
-* Exposes clean room-level state attributes (`space_id`, `preset_mode`, `active_producer`, `active_delivery_units`, `cycling_emitters`, `phase`, `in_recovery`, `window_open`, `explanation`).
-* **Service Interactions & Hold Modes:** Supports custom integration services (e.g. `acquire_schedule_lock`, `release_schedule_lock`, and `comfort_boost`). State attributes reflect active overrides (e.g., `schedule_editing: true/false`, `current_boost: float`).
+* Exposes clean room-level state attributes (`space_id`, `preset_mode`, `active_producer`, `active_producers`, `active_delivery_units`, `cycling_emitters`, `phase`, `in_recovery`, `rapid_recovery`, `rapid_recovery_until_satisfied`, `rapid_recovery_remaining_minutes`, `supplemental_active`, `hp_load_fraction`, `window_open`, `explanation`).
+* **Service Interactions & Hold Modes:** Supports custom integration services (e.g. `acquire_schedule_lock`, `release_schedule_lock`, `comfort_boost`, and `rapid_recovery`). State attributes reflect active overrides (e.g., `schedule_editing: true/false`, `current_boost: float`, `rapid_recovery: true/false`).
 * **Polling Invariant:** Must strictly enforce `_attr_should_poll = False` to prevent unwanted 30-second background polling timers.
 
 ### C. Advisory & Producer Entities ([`custom_components/hvac_fusion/sensor.py`](custom_components/hvac_fusion/sensor.py))
 * **Economic Crossover Temperature Sensor:** System-level break-even temperature between heat pump and auxiliary heating, with `break_even_cop`, `heat_pump`, `auxiliary_producer`, `system_phase`, and `control_enabled` attributes.
+* **Cost & Savings Sensors (`_build_cost_sensors`):** 2 enabled-by-default sensors (`Estimated heating cost rate`, `Estimated savings vs fossil fuel`) plus 10 opt-in matrix & stacked-graph (`TOTAL_INCREASING`) sensors (`Estimated optimal heating cost`, `Estimated comfort overhead cost`, `Estimated positive savings vs fossil fuel`, `Estimated positive savings vs heat pump`, and baseline rates/totals).
 * **Producer Status Sensors ([`HvacFusionProducerSensor`](custom_components/hvac_fusion/sensor.py)):** Dedicated operational state sensor (`idle`, `heating`, `cooling`, `locked_out`) for every energy producer:
   * Heat Pumps: Real-time `current_cop`, `capacity_derate_pct`, `mode_lock`, `nominal_capacity_btu`, `active_spaces`, and `safety_lockout`.
-  * Boilers & Furnaces: `fuel_type`, `nominal_capacity_btu`, `rated_afue`, `estimated_return_temp_f`, `estimated_efficiency`, `condensing_state`, and `active_spaces`.
+  * Boilers & Furnaces: `fuel_type`, `nominal_capacity_btu`, `rated_afue`, `reset_mode`, `estimated_supply_temp_f`, `estimated_return_temp_f`, `estimated_efficiency`, `estimated_load_btu`, `boiler_call_minutes`, `condensing_state`, and `active_spaces`.
 
 ### D. Options Flow & UI Configuration ([`custom_components/hvac_fusion/config_flow.py`](custom_components/hvac_fusion/config_flow.py))
 Allows full UI-based setup and ongoing reconfiguration via Home Assistant Settings:
@@ -123,9 +127,10 @@ Allows full UI-based setup and ongoing reconfiguration via Home Assistant Settin
 
 ### E. Frontend Dashboard Card Suite ([`frontend/`](frontend/) & [`custom_components/hvac_fusion/frontend_loader.py`](custom_components/hvac_fusion/frontend_loader.py))
 * **[`custom:schedule-preset-card`](frontend/src/schedule-preset-card.ts):** A 7-day schedule grid editor displaying visual preset blocks, enabling direct schedule editing, temperature target adjustments, and block additions/deletions.
-* **[`custom:hvac-fusion-status-card`](frontend/src/hvac-fusion-status-card.ts):** A unified space status card for living space dashboards featuring a 24-hour preset schedule track with live NOW progress needle, temporary comfort bump toolbar (`Warmer` / `Cooler` / `Cancel`), and expandable room diagnostics (aliases legacy `custom:climate-preset-timeline`).
+* **[`custom:hvac-fusion-status-card`](frontend/src/hvac-fusion-status-card.ts):** A unified space status card for living space dashboards featuring a 24-hour preset schedule track with live NOW progress needle, temporary comfort bump toolbar (`Warmer` / `Cooler` / `Cancel`), `Rapid Recovery` status badge/pill, and expandable room diagnostics (aliases legacy `custom:climate-preset-timeline`).
+* **[`custom:hvac-fusion-system-card`](frontend/src/hvac-fusion-system-card.ts):** A central-plant overview card displaying autonomous/dry-run/advisory mode, live economic crossover temperature & `COP*`, hourly cost rates & baseline comparisons (`Optimized` / `Rapid Recovery` / `Sub-optimal`), producer status pills (`Supply → Return` boiler telemetry and load-aware ODU COPs), and expandable system diagnostics including dispatch overhead reasons.
 * **Auto-Registration & Cache Busting:** [`frontend_loader.py`](custom_components/hvac_fusion/frontend_loader.py) registers an uncached, content-versioned resource endpoint (`/api/hvac_fusion/frontend/hvac-fusion-cards.js`) on integration setup, automatically injecting the cards into Lovelace without requiring manual dashboard resource configuration.
-* **Progressive Enhancement:** Both cards function standalone with native Home Assistant `schedule` and `climate` entities even if the backend `hvac_fusion` custom component is not loaded.
+* **Progressive Enhancement:** Dashboard cards degrade gracefully with native Home Assistant `schedule` and `climate` entities even if the backend `hvac_fusion` custom component is not loaded.
 
 ---
 

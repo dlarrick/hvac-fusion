@@ -18,8 +18,8 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/dlarrick/hvac-fusion/issues",
   "requirements": [
-    "hvac-crossover==0.2.1"
+    "hvac-crossover==0.2.2"
   ],
   "single_config_entry": true,
-  "version": "0.2.6"
+  "version": "0.2.7"
 }
