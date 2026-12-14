@@ -401,3 +401,265 @@ async def test_clamped_starting_in_off_phase_tracks_cycling_state(
         {"entity_id": "climate.lr_minisplit", "hvac_mode": "off"},
         blocking=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_mini_split_overshoot_standby_hysteresis_and_offset_safety(
+    mock_hass, basic_config
+):
+    """Verify overshoot standby parks unclamped HEAT mini-split OFF at >= target+2°F,
+    holds until <= target+1°F, and compares against base_temp rather than offset ideal_temp.
+    """
+    from hvac_crossover import RecoveryMode
+
+    manager = HvacFusionManager(mock_hass, basic_config)
+    ms_e_id = "living_room_heatpump_0"
+    manager.emitter_entity_map[ms_e_id] = "climate.lr_minisplit"
+    manager.emitter_types[ms_e_id] = "mini_split"
+    # Negative offset (like Kitchen Cassette -6°F): base_temp=68 -> ideal_temp=62 (unclamped at min_temp=61)
+    manager.emitter_offsets[ms_e_id] = -6.0
+
+    current_room = {"temp": 68.5, "mode": "heat", "setpoint": 62.0}
+
+    def states_get(entity_id):
+        if entity_id == "sensor.lr_temp":
+            return make_state(str(current_room["temp"]))
+        if entity_id == "climate.lr_minisplit":
+            return make_state(
+                current_room["mode"],
+                {
+                    "min_temp": 61.0,
+                    "max_temp": 86.0,
+                    "temperature": current_room["setpoint"],
+                },
+            )
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    plan = MagicMock()
+    plan.producer_directives = {}
+    plan.space_directives = {
+        "living_room": SpaceDirective(
+            space_id="living_room",
+            action=LibHvacAction.IDLE,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=68.0,
+            active_delivery_unit_ids=[ms_e_id],
+        )
+    }
+
+    # 1. Room at 68.5°F vs base_temp 68.0°F (despite ideal_temp 62.0°F from -6°F offset):
+    #    MUST NOT enter overshoot standby because 68.5 < 68.0 + 2.0!
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert ms_e_id not in manager._overshoot_standby
+    assert ms_e_id not in manager._cycling_state
+
+    # 2. Setback drops target to 64.0°F while room is 67.7°F (>= 64.0 + 2.0 = 66.0°F):
+    #    MUST park OFF to stop thermo-off fan bleed.
+    manager.emitter_offsets[ms_e_id] = 0.0
+    plan.space_directives["living_room"].target_temp = 64.0
+    current_room["temp"] = 67.7
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert ms_e_id in manager._overshoot_standby
+    mock_hass.services.async_call.assert_called_once_with(
+        "climate",
+        "set_hvac_mode",
+        {"entity_id": "climate.lr_minisplit", "hvac_mode": "off"},
+        blocking=True,
+    )
+
+    # 3. Room cools to 65.5°F (inside hysteresis band 65.0 < 65.5 < 66.0): stays OFF
+    current_room["temp"] = 65.5
+    current_room["mode"] = "off"
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert ms_e_id in manager._overshoot_standby
+    mock_hass.services.async_call.assert_not_called()
+
+    # 4. Room cools to 65.0°F (<= 64.0 + 1.0 re-arm threshold): exits standby and re-arms HEAT
+    current_room["temp"] = 65.0
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert ms_e_id not in manager._overshoot_standby
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_hvac_mode",
+        {"entity_id": "climate.lr_minisplit", "hvac_mode": "heat"},
+        blocking=True,
+    )
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 64.0},
+        blocking=True,
+    )
+
+    # 5. RAPID_ALL_SOURCES bypasses overshoot standby even if room >= target + 2.0°F
+    current_room["temp"] = 67.7
+    current_room["mode"] = "off"
+    plan.space_directives["living_room"].recovery_mode = RecoveryMode.RAPID_ALL_SOURCES
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert ms_e_id not in manager._overshoot_standby
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_hvac_mode",
+        {"entity_id": "climate.lr_minisplit", "hvac_mode": "heat"},
+        blocking=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_m3_l3_prefix_space_isolation_standby_clearing_and_climate_action(
+    mock_hass,
+):
+    """Verify M3 (prefix-overlapping spaces 'bed' and 'bed_master' do not clobber standby),
+    standby clearing on inactive/COOL/unavailable, and L3 (climate.py reports IDLE & attribute).
+    """
+    from homeassistant.components.climate import HVACAction, HVACMode
+    from hvac_crossover import (
+        InverterHeatPumpProducer,
+        MiniSplitHead,
+        Space,
+        SystemTopology,
+    )
+
+    from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
+    from custom_components.hvac_fusion.const import CONF_CONTROL_ENABLED
+
+    bed_master_conf = {
+        CONF_ID: "bed_master",
+        CONF_NAME: "Bed Master",
+        CONF_TEMP_SENSOR: "sensor.bed_master_temp",
+    }
+    conf = {
+        CONF_NAME: "Prefix Test",
+        CONF_CONTROL_ENABLED: True,
+        CONF_SPACES: [
+            {
+                CONF_ID: "bed",
+                CONF_NAME: "Bed",
+                CONF_TEMP_SENSOR: "sensor.bed_temp",
+            },
+            bed_master_conf,
+        ],
+    }
+    manager = HvacFusionManager(mock_hass, conf)
+    e_bed = "bed_hp1_0"
+    e_master = "bed_master_hp1_0"
+    manager.emitter_entity_map = {
+        e_bed: "climate.bed_hp",
+        e_master: "climate.master_hp",
+    }
+    manager.emitter_types = {e_bed: "mini_split", e_master: "mini_split"}
+    hp = InverterHeatPumpProducer(id="hp1", name="HP1", nominal_btu=24000.0)
+    sp_bed = Space(
+        id="bed",
+        name="Bed",
+        emitters=[MiniSplitHead(id=e_bed, producer_id="hp1", nominal_btu=6000.0)],
+    )
+    sp_master = Space(
+        id="bed_master",
+        name="Bed Master",
+        emitters=[MiniSplitHead(id=e_master, producer_id="hp1", nominal_btu=9000.0)],
+    )
+    manager.topology = SystemTopology(producers=[hp], spaces=[sp_bed, sp_master])
+
+    temps = {"bed": "67.5", "bed_master": "67.5"}
+    modes = {"bed": "heat", "bed_master": "heat"}
+
+    def states_get(entity_id):
+        if entity_id == "sensor.bed_temp":
+            return make_state(temps["bed"]) if temps["bed"] is not None else None
+        if entity_id == "sensor.bed_master_temp":
+            return (
+                make_state(temps["bed_master"])
+                if temps["bed_master"] is not None
+                else None
+            )
+        if entity_id == "climate.bed_hp":
+            return make_state(
+                modes["bed"], {"min_temp": 61.0, "max_temp": 86.0, "temperature": 68.0}
+            )
+        if entity_id == "climate.master_hp":
+            return make_state(
+                modes["bed_master"],
+                {
+                    "min_temp": 61.0,
+                    "max_temp": 86.0,
+                    "temperature": 64.0,
+                    "hvac_action": "off",
+                },
+            )
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    # M3: bed_master enters overshoot standby (67.5 >= 64+2) while bed is active at 68.0;
+    # visiting 'bed' MUST NOT discard 'bed_master_hp1_0' from _overshoot_standby!
+    plan = MagicMock()
+    plan.producer_directives = {}
+    plan.space_directives = {
+        "bed": SpaceDirective(
+            space_id="bed",
+            action=LibHvacAction.HEATING,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=68.0,
+            active_delivery_unit_ids=[e_bed],
+        ),
+        "bed_master": SpaceDirective(
+            space_id="bed_master",
+            action=LibHvacAction.IDLE,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=64.0,
+            active_delivery_unit_ids=[e_master],
+        ),
+    }
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert e_master in manager._overshoot_standby
+    assert e_bed not in manager._overshoot_standby
+
+    # Second cycle with bed_master already off: 'bed' loop must NOT touch climate.master_hp
+    modes["bed_master"] = "off"
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert e_master in manager._overshoot_standby
+    for call in mock_hass.services.async_call.call_args_list:
+        assert call.args[2].get("entity_id") != "climate.master_hp"
+
+    # L3: Climate entity exposes overshoot_standby_emitters and reports IDLE (not COOLING)
+    # even in a tight HEAT_COOL deadband (heat_to=64, cool_to=68, curr=67.6)
+    climate_ent = HvacFusionSpaceClimate(
+        manager,
+        bed_master_conf,
+    )
+    climate_ent._attr_hvac_mode = HVACMode.HEAT_COOL
+    climate_ent._attr_target_temperature_low = 64.0
+    climate_ent._attr_target_temperature_high = 68.0
+    climate_ent._active_delivery_units = [e_master]
+    temps["bed_master"] = "67.6"
+    assert climate_ent.extra_state_attributes["overshoot_standby_emitters"] == [
+        e_master
+    ]
+    assert climate_ent.hvac_action == HVACAction.IDLE
+
+    # Standby clears when temp sensor becomes unavailable or emitter switches off/to boiler
+    temps["bed_master"] = None
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert e_master not in manager._overshoot_standby
+
+    # Re-enter standby then verify COOL mode clears it
+    temps["bed_master"] = "67.6"
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert e_master in manager._overshoot_standby
+    plan.space_directives["bed_master"] = SpaceDirective(
+        space_id="bed_master",
+        action=LibHvacAction.COOLING,
+        hvac_mode=LibHvacMode.COOL,
+        target_temp=72.0,
+        active_delivery_unit_ids=[e_master],
+    )
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert e_master not in manager._overshoot_standby

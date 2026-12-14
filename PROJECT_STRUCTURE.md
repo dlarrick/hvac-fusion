@@ -97,13 +97,14 @@ hvac-fusion/
 * **Evaluation Loop:** Periodically runs `DualFuelCoordinator.evaluate_conditions()` to generate a `DispatchPlan`.
 * **Subsidiary Command Dispatching:** Translates plan directives into physical Home Assistant service calls (`climate.set_hvac_mode`, `climate.set_temperature`), with support for shared boiler secondary space fallback.
 * **Setpoint-Limit Cycling:** Detects when requested setpoints are clamped by a physical thermostat's `min_temp` or `max_temp` limits and runs cycling band hysteresis to maintain comfort without overheating.
+* **Mini-Split Heating Overshoot Standby:** Parks unclamped `HEAT` mini-split heads `OFF` when space temperature exceeds `base_temp + 2.0°F` (re-arming at `base_temp + 1.0°F`, skipped during `RAPID_ALL_SOURCES`) to prevent thermo-off fan bleed on multi-split heads.
 
 ### B. Virtual Space Climate Entity ([`custom_components/hvac_fusion/climate.py`](custom_components/hvac_fusion/climate.py))
 Each living space configured in HVAC Fusion is exposed as a virtual `climate` entity ([`HvacFusionSpaceClimate`](custom_components/hvac_fusion/climate.py)):
 * Supports `HEAT_COOL`, `HEAT`, `COOL`, and `OFF`.
 * Maps preset modes to Home Assistant `schedule` entities or manual overrides.
 * Restores active preset modes and target temperature setpoints across Home Assistant restarts via `RestoreEntity` (`async_get_last_state`).
-* Exposes clean room-level state attributes (`space_id`, `preset_mode`, `active_producer`, `active_producers`, `active_delivery_units`, `cycling_emitters`, `phase`, `in_recovery`, `rapid_recovery`, `rapid_recovery_until_satisfied`, `rapid_recovery_remaining_minutes`, `supplemental_active`, `hp_load_fraction`, `window_open`, `explanation`).
+* Exposes clean room-level state attributes (`space_id`, `preset_mode`, `active_producer`, `active_producers`, `active_delivery_units`, `cycling_emitters`, `overshoot_standby_emitters`, `phase`, `in_recovery`, `rapid_recovery`, `rapid_recovery_until_satisfied`, `rapid_recovery_remaining_minutes`, `supplemental_active`, `hp_load_fraction`, `window_open`, `explanation`).
 * **Service Interactions & Hold Modes:** Supports custom integration services (e.g. `acquire_schedule_lock`, `release_schedule_lock`, `comfort_boost`, and `rapid_recovery`). State attributes reflect active overrides (e.g., `schedule_editing: true/false`, `current_boost: float`, `rapid_recovery: true/false`).
 * **Polling Invariant:** Must strictly enforce `_attr_should_poll = False` to prevent unwanted 30-second background polling timers.
 
