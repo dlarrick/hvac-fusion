@@ -498,7 +498,11 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
 
         if self._active_delivery_units:
             actions = []
+            standby_set = getattr(self._manager, "_overshoot_standby", set())
+            all_active_in_standby = True
             for e_id in self._active_delivery_units:
+                if e_id not in standby_set:
+                    all_active_in_standby = False
                 entity_id = self._manager.emitter_entity_map.get(e_id)
                 if not entity_id:
                     continue
@@ -508,11 +512,13 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
                     if sub_action:
                         actions.append(str(sub_action).lower())
 
-            if "heating" in actions:
+            if HVACAction.HEATING in actions or HVACAction.PREHEATING in actions:
                 return HVACAction.HEATING
-            if "cooling" in actions:
+            if HVACAction.COOLING in actions:
                 return HVACAction.COOLING
-            if any(a in ("idle", "fan") for a in actions):
+            if any(a in (HVACAction.IDLE, HVACAction.FAN) for a in actions):
+                return HVACAction.IDLE
+            if all_active_in_standby:
                 return HVACAction.IDLE
 
         # Fallback when physical entities cannot report hvac_action (e.g. hass-kumo):
@@ -548,11 +554,16 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        # Determine any emitters in cycling mode for this space
+        # Determine any emitters in cycling mode or overshoot standby for this space
         cycling_emitters = [
             e_id
             for e_id in self._active_delivery_units
             if e_id in getattr(self._manager, "_cycling_state", {})
+        ]
+        overshoot_standby_emitters = [
+            e_id
+            for e_id in self._active_delivery_units
+            if e_id in getattr(self._manager, "_overshoot_standby", set())
         ]
         in_recovery = False
         if (
@@ -606,6 +617,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             "presets": self._presets,
             "active_delivery_units": self._active_delivery_units,
             "cycling_emitters": cycling_emitters,
+            "overshoot_standby_emitters": overshoot_standby_emitters,
             "active_producer": self._active_producer,
             "active_producers": self._active_producers,
             "economic_crossover_temp": space_xover,

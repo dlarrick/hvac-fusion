@@ -340,9 +340,10 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
                 p_dir and p_dir.is_active and p_dir.operational_mode == HvacMode.COOL
             )
 
-            # Weight load fraction over actively HEATING spaces on this ODU so reported COP
-            # matches the economics engine (and uses plateau part-load COP when idle).
+            # Weight load fraction over actively HEATING spaces on this ODU and pull whole-ODU
+            # load fraction so reported COP matches the economics engine (including low-load cycling).
             odu_load_fraction: float | None = None
+            whole_odu_lf: float | None = None
             if (
                 not is_locked_out
                 and not is_cooling
@@ -350,6 +351,11 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
                 and self.manager.last_plan.diagnostics
                 and self.manager.topology
             ):
+                odu_lfs = getattr(
+                    self.manager.last_plan.diagnostics, "odu_load_fractions", None
+                )
+                if isinstance(odu_lfs, dict) and self.producer.id in odu_lfs:
+                    whole_odu_lf = float(odu_lfs[self.producer.id])
                 lfs = getattr(
                     self.manager.last_plan.diagnostics, "space_hp_load_fractions", None
                 )
@@ -381,6 +387,9 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
                                 outdoor_temp,
                                 load_fraction=odu_load_fraction,
                                 part_load=True,
+                                odu_load_fraction=whole_odu_lf
+                                if actively_heating_spaces
+                                else None,
                             )
                         else:
                             cop = self.producer.cop_at(outdoor_temp, part_load=True)

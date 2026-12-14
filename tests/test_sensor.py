@@ -1,6 +1,6 @@
 """Tests for HVAC Fusion diagnostic sensors."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -530,7 +530,7 @@ async def test_cost_matrix_estimates_and_sensors(hass: HomeAssistant) -> None:
     assert est["total_heat_loss_btu_per_hr"] > 0.0
 
     # Simulate 30 minutes elapsed and evaluate at extreme cold (-30°F) where HP locks out
-    manager._last_cost_eval_utc = datetime.now(timezone.utc) - timedelta(minutes=30)
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=30)
     hass.states.async_set("sensor.outdoor_temp", "-30.0")
     await manager.async_evaluate()
 
@@ -813,7 +813,7 @@ async def test_cost_estimates_not_calling_overshoot_and_thermal_mass_pullup(
     assert base_cost > 0.0
 
     # 2. Simulate 15 minutes elapsed with room warming 64°F -> 66°F (active recovery pull-up)
-    manager._last_cost_eval_utc = datetime.now(timezone.utc) - timedelta(minutes=15)
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=15)
     hass.states.async_set("sensor.room_temp", "66.0")
     await manager.async_evaluate()
     pullup_btu = manager.cost_estimates["total_heat_loss_btu_per_hr"]
@@ -821,17 +821,34 @@ async def test_cost_estimates_not_calling_overshoot_and_thermal_mass_pullup(
     assert pullup_btu > base_btu
     assert pullup_cost > base_cost
 
-    # 3. Room exceeds heat_to (68°F) by >= 2.0°F (70°F, e.g. solar/stairwell heat) -> $0.00/hr
-    manager._last_cost_eval_utc = datetime.now(timezone.utc) - timedelta(minutes=15)
-    hass.states.async_set("sensor.room_temp", "70.0")
+    # 3. Room exceeds heat_to (68°F) by >= 0.6°F (69.0°F, e.g. passive warmth) -> $0.00/hr
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=15)
+    hass.states.async_set("sensor.room_temp", "69.0")
     await manager.async_evaluate()
     assert manager.cost_estimates["total_heat_loss_btu_per_hr"] == 0.0
     assert manager.cost_estimates["chosen_cost_per_hr"] == 0.0
     assert manager.cost_estimates["fossil_fuel_baseline_cost_per_hr"] == 0.0
     assert manager.cost_estimates["heat_pump_baseline_cost_per_hr"] == 0.0
 
+    # 3b. Normal daytime plateau off-cycle (68.3°F, within +0.6°F, last call < 45 min ago)
+    #     continues smooth steady-state billing.
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=10)
+    manager._last_heating_call_utc["loft"] = datetime.now(UTC) - timedelta(minutes=20)
+    hass.states.async_set("sensor.room_temp", "68.3")
+    await manager.async_evaluate()
+    assert manager.cost_estimates["total_heat_loss_btu_per_hr"] > 0.0
+    assert manager.cost_estimates["chosen_cost_per_hr"] > 0.0
+
+    # 3c. Overnight setback coast-down (68.3°F, IDLE, last call > 45 min ago) -> $0.00/hr
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=10)
+    manager._last_heating_call_utc["loft"] = datetime.now(UTC) - timedelta(minutes=90)
+    hass.states.async_set("sensor.room_temp", "68.3")
+    await manager.async_evaluate()
+    assert manager.cost_estimates["total_heat_loss_btu_per_hr"] == 0.0
+    assert manager.cost_estimates["chosen_cost_per_hr"] == 0.0
+
     # 4. Mild outdoor temp above balance point (66°F outdoor vs 68°F setpoint) -> $0.00/hr
-    manager._last_cost_eval_utc = datetime.now(timezone.utc) - timedelta(minutes=15)
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=15)
     hass.states.async_set("sensor.room_temp", "68.0")
     hass.states.async_set("sensor.outdoor_temp", "66.0")
     await manager.async_evaluate()
@@ -1047,7 +1064,7 @@ async def test_like_for_like_cop_and_stacked_cost_decomposition(
     assert est["optimal_cost_per_hr"] == est["chosen_cost_per_hr"]
 
     # 2. Rapid recovery -> overhead > 0, optimal + overhead == chosen, dispatch_status == rapid_recovery
-    manager._last_cost_eval_utc = datetime.now(timezone.utc) - timedelta(minutes=30)
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=30)
     await space_entity.async_set_rapid_recovery(
         enabled=True, duration_minutes=60, until_satisfied=True
     )
@@ -1175,3 +1192,406 @@ async def test_h4_oil_boiler_break_even_cop_with_zero_gas_tariff(
     assert manager.break_even_cop is not None
     assert 1.5 < manager.break_even_cop < 4.0
     assert manager.economic_crossover_temperature is not None
+
+
+@pytest.mark.asyncio
+async def test_h1_m1_m2_partial_telemetry_steady_plateau_and_preheating(
+    hass: HomeAssistant,
+) -> None:
+    """Verify H1 (inactive boiler 'off' never zeroes active Kumo HP), M1 (steady non-telemetry plateau),
+    and M2 (PREHEATING counts as heating + window_open clears latch).
+    """
+    from homeassistant.const import CONF_ENTITY_ID, CONF_ID
+
+    from custom_components.hvac_fusion.const import (
+        CONF_ENVELOPE_SCORE,
+        CONF_FLOOR_AREA,
+        CONF_WINDOW_SENSOR,
+    )
+
+    hass.states.async_set("sensor.outdoor_temp", "45.0")
+    hass.states.async_set("sensor.lr_temp", "66.5")
+    hass.states.async_set("binary_sensor.lr_window", "off")
+    # Inactive boiler thermostat reports hvac_action="off"; active hass-kumo HP reports NO hvac_action
+    hass.states.async_set("climate.lr_boiler", "off", {"hvac_action": "off"})
+    hass.states.async_set("climate.lr_hp", "heat", {})
+
+    conf = {
+        CONF_NAME: "Dual Fuel Partial Telemetry",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_CONTROL_ENABLED: False,
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.25,
+            CONF_GAS_COST_PER_THERM: 1.88,
+        },
+        CONF_PRODUCERS: {
+            "hp1": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 30000.0,
+            },
+            "boiler1": {
+                CONF_TYPE: "modulating_boiler",
+                CONF_PROFILE: "generic/modulating_condensing_boiler.json",
+                CONF_NOMINAL_BTU: 100000.0,
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: "living_room",
+                CONF_NAME: "Living Room",
+                CONF_TEMP_SENSOR: "sensor.lr_temp",
+                CONF_FLOOR_AREA: 800.0,
+                CONF_ENVELOPE_SCORE: 4.0,
+                CONF_WINDOW_SENSOR: "binary_sensor.lr_window",
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "hp1",
+                        CONF_ENTITY_ID: "climate.lr_hp",
+                        CONF_NOMINAL_BTU: 15000.0,
+                    },
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler1",
+                        CONF_ENTITY_ID: "climate.lr_boiler",
+                    },
+                ],
+            }
+        ],
+    }
+    manager = HvacFusionManager(hass, conf, entry_id="test_h1_m1_m2")
+    await manager.async_init()
+
+    # H1: Stale 90-min latch + inactive boiler hvac_action="off" while HP actively heats 66.5->68.0
+    manager._last_heating_call_utc["living_room"] = datetime.now(UTC) - timedelta(
+        minutes=90
+    )
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=10)
+    await manager.async_evaluate()
+    assert manager.cost_estimates["total_heat_loss_btu_per_hr"] > 0.0
+    assert manager.cost_estimates["chosen_cost_per_hr"] > 0.0
+    # Latch must have been refreshed by active HP call
+    assert (
+        datetime.now(UTC) - manager._last_heating_call_utc["living_room"]
+    ).total_seconds() < 10.0
+
+    # M1: Non-telemetry mini-split holding steady at 68.2°F (heat_to=68.0) > 45 min after call
+    # keeps billing cleanly because dt_mass == 0.0 >= -0.05 (not cooling coast-down)
+    manager._space_mass_temps["living_room"] = 68.2
+    manager._last_heating_call_utc["living_room"] = datetime.now(UTC) - timedelta(
+        minutes=90
+    )
+    manager._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=10)
+    hass.states.async_set("sensor.lr_temp", "68.2")
+    await manager.async_evaluate()
+    assert manager.cost_estimates["total_heat_loss_btu_per_hr"] > 0.0
+    assert manager.cost_estimates["chosen_cost_per_hr"] > 0.0
+
+    # M2a: HVACAction.PREHEATING counts as actively calling even if room is slightly above setpoint
+    hass.states.async_set("climate.lr_boiler", "heat", {"hvac_action": "preheating"})
+    hass.states.async_set("sensor.lr_temp", "69.5")
+    manager._last_heating_call_utc.pop("living_room", None)
+    await manager.async_evaluate()
+    assert "living_room" in manager._last_heating_call_utc
+    assert manager.cost_estimates["chosen_cost_per_hr"] > 0.0
+
+    # M2b: Window open clears _last_heating_call_utc latch
+    hass.states.async_set("binary_sensor.lr_window", "on")
+    await manager.async_evaluate()
+    assert "living_room" not in manager._last_heating_call_utc
+
+
+@pytest.mark.asyncio
+async def test_h2_h3_counterfactual_baselines_and_odu_sensor_cop(
+    hass: HomeAssistant,
+) -> None:
+    """Verify H2 (counterfactual HP baseline uses whole-house ODU load, not post-dispatch),
+    H3 (non-modulating fossil producers aggregate whole-house load & use active efficiency),
+    and ODU sensor current_cop applies low-load cycling derate when active.
+    """
+    from homeassistant.const import CONF_ID
+
+    from custom_components.hvac_fusion.const import (
+        CONF_ENVELOPE_SCORE,
+        CONF_FLOOR_AREA,
+    )
+
+    # 3 rooms sharing a 36k ODU and a 100k atmospheric gas boiler at 15°F (boiler wins cold weather)
+    hass.states.async_set("sensor.outdoor_temp", "15.0")
+    for idx in (1, 2, 3):
+        hass.states.async_set(f"sensor.r{idx}_temp", "66.0")
+
+    conf = {
+        CONF_NAME: "H2 H3 Home",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_CONTROL_ENABLED: False,
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.25,
+            CONF_GAS_COST_PER_THERM: 1.88,
+        },
+        CONF_PRODUCERS: {
+            "odu1": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 36000.0,
+            },
+            "atm_boiler": {
+                CONF_TYPE: "atmospheric_boiler",
+                CONF_PROFILE: "generic/atmospheric_cast_iron_boiler_gas.json",
+                CONF_NOMINAL_BTU: 100000.0,
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: f"room_{idx}",
+                CONF_NAME: f"Room {idx}",
+                CONF_TEMP_SENSOR: f"sensor.r{idx}_temp",
+                CONF_FLOOR_AREA: 600.0,
+                CONF_ENVELOPE_SCORE: 4.0,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 12000.0,
+                    },
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "atm_boiler",
+                    },
+                ],
+            }
+            for idx in (1, 2, 3)
+        ],
+    }
+    manager = HvacFusionManager(hass, conf, entry_id="test_h2_h3")
+    await manager.async_init()
+    await manager.async_evaluate()
+
+    # H3: Each room is ~9.5k BTU/hr; 3 rooms combined = ~28.5k BTU/hr (> 25% of 83k ref -> 0% duty penalty, eff = 0.83).
+    # Chosen and fossil baseline cost MUST reflect 0.83 AFUE (~$22.65/MMBtu), NOT per-room penalized ~$27/MMBtu!
+    tot_btu = manager.cost_estimates["total_heat_loss_btu_per_hr"]
+    assert tot_btu > 21000.0
+    expected_steady_boiler_hr = (tot_btu / 1_000_000.0) * (1.88 / (0.83 * 0.100))
+    assert (
+        abs(
+            manager.cost_estimates["fossil_fuel_baseline_cost_per_hr"]
+            - expected_steady_boiler_hr
+        )
+        < 0.01
+    )
+    assert (
+        abs(manager.cost_estimates["chosen_cost_per_hr"] - expected_steady_boiler_hr)
+        < 0.01
+    )
+
+    # H2: Even if post-dispatch odu_load_fractions is tiny (e.g. only 1 small room on HP = 0.04),
+    # counterfactual heat_pump_baseline_cost_per_hr must use whole-house baseline_odu_load_fractions!
+    from hvac_crossover import ComfortRange, SpaceCondition
+
+    hp_base_whole = manager.cost_estimates["heat_pump_baseline_cost_per_hr"]
+    assert manager.last_plan is not None
+    manager.last_plan.diagnostics.odu_load_fractions = {"odu1": 0.04}
+    conds_15 = {
+        f"room_{idx}": SpaceCondition(
+            current_temp=66.0, comfort=ComfortRange(heat_to=68.0, cool_to=74.0)
+        )
+        for idx in (1, 2, 3)
+    }
+    manager._update_cost_estimates(
+        manager.last_plan,
+        outdoor_temp=15.0,
+        space_conditions=conds_15,
+    )
+    assert (
+        abs(manager.cost_estimates["heat_pump_baseline_cost_per_hr"] - hp_base_whole)
+        < 1e-4
+    )
+
+    # Sensor ODU current_cop applies low-load cycling derate when ODU is active at low whole_odu_lf
+    hass.states.async_set("sensor.outdoor_temp", "52.0")
+    hass.states.async_set("sensor.r1_temp", "67.6")
+    hass.states.async_set("sensor.r2_temp", "72.0")
+    hass.states.async_set("sensor.r3_temp", "72.0")
+    await manager.async_evaluate()
+    odu_prod = manager.topology.get_producer("odu1")
+    odu_sensor = HvacFusionProducerSensor(manager, odu_prod)
+    sweet_cop = odu_prod.cop_at(52.0, part_load=True)
+    live_cop = odu_sensor.extra_state_attributes["current_cop"]
+    assert live_cop is not None
+    assert live_cop < sweet_cop
+
+
+@pytest.mark.asyncio
+async def test_m_new_1_2_3_coast_down_rate_dry_run_telemetry_and_hp_cost_identity(
+    hass: HomeAssistant,
+) -> None:
+    """Verify M-NEW-1 (5-min -0.5°F/hr overnight coast-down gates to $0/hr),
+    M-NEW-2 (co-active unavailable emitter & dry-run shadow mode keep billing),
+    and M-NEW-3 (4-room 100% HP plan has exact $0/hr savings-vs-HP & OPTIMIZED status).
+    """
+    from homeassistant.const import CONF_ENTITY_ID, CONF_ID
+
+    from custom_components.hvac_fusion.const import (
+        CONF_ENVELOPE_SCORE,
+        CONF_FLOOR_AREA,
+        DispatchEfficiencyStatus,
+    )
+
+    # M-NEW-1 + M-NEW-2: Dual-fuel space in dry-run (control_enabled=False) with an idle boiler
+    # and a non-telemetry Kumo head.
+    hass.states.async_set("sensor.outdoor_temp", "35.0")
+    hass.states.async_set("sensor.lr_temp", "68.5")
+    hass.states.async_set("climate.lr_boiler", "off", {"hvac_action": "off"})
+    hass.states.async_set("climate.lr_hp", "heat", {})
+
+    conf_m12 = {
+        CONF_NAME: "M1 M2 Test",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_CONTROL_ENABLED: False,
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.25,
+            CONF_GAS_COST_PER_THERM: 1.88,
+        },
+        CONF_PRODUCERS: {
+            "hp1": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 30000.0,
+            },
+            "boiler1": {
+                CONF_TYPE: "modulating_boiler",
+                CONF_PROFILE: "generic/modulating_condensing_boiler.json",
+                CONF_NOMINAL_BTU: 100000.0,
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: "living_room",
+                CONF_NAME: "Living Room",
+                CONF_TEMP_SENSOR: "sensor.lr_temp",
+                CONF_FLOOR_AREA: 800.0,
+                CONF_ENVELOPE_SCORE: 4.0,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "hp1",
+                        CONF_ENTITY_ID: "climate.lr_hp",
+                        CONF_NOMINAL_BTU: 15000.0,
+                    },
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler1",
+                        CONF_ENTITY_ID: "climate.lr_boiler",
+                    },
+                ],
+            }
+        ],
+    }
+    mgr = HvacFusionManager(hass, conf_m12, entry_id="test_m_new_12")
+    await mgr.async_init()
+
+    # M-NEW-1: Multi-step 5-minute -0.5°F/hr overnight coast-down inside [68.0, 68.6) > 45 min after call
+    # MUST gate to $0.00/hr once EMA cooling rate settles to -0.5°F/hr (< -0.25°F/hr).
+    mgr._space_mass_temps["living_room"] = 68.58
+    mgr._last_heating_call_utc["living_room"] = datetime.now(UTC) - timedelta(
+        minutes=90
+    )
+    for temp_val in (68.50, 68.46, 68.42, 68.38, 68.34):
+        mgr._last_cost_eval_utc = datetime.now(UTC) - timedelta(minutes=5)
+        hass.states.async_set("sensor.lr_temp", str(temp_val))
+        await mgr.async_evaluate()
+    assert mgr.cost_estimates["total_heat_loss_btu_per_hr"] == 0.0
+    assert mgr.cost_estimates["chosen_cost_per_hr"] == 0.0
+
+    # M-NEW-2 (dry-run shadow mode): Even at 10°F where plan selects boiler (hvac_action="off"),
+    # dry-run mode checks all space emitters so non-telemetry Kumo head prevents false $0/hr when curr < heat_to.
+    hass.states.async_set("sensor.outdoor_temp", "10.0")
+    hass.states.async_set("sensor.lr_temp", "66.0")
+    mgr._last_heating_call_utc["living_room"] = datetime.now(UTC) - timedelta(
+        minutes=90
+    )
+    await mgr.async_evaluate()
+    assert mgr.cost_estimates["chosen_cost_per_hr"] > 0.0
+
+    # Register stub climate services so control_enabled=True dispatch succeeds in test hass
+    hass.services.async_register("climate", "set_hvac_mode", lambda call: None)
+    hass.services.async_register("climate", "set_temperature", lambda call: None)
+
+    # M-NEW-2 (co-active unavailable emitter in autonomous mode):
+    mgr.control_enabled = True
+    hass.states.async_set("climate.lr_hp", "unavailable")
+    hass.states.async_set("sensor.outdoor_temp", "45.0")
+    hass.states.async_set("sensor.lr_temp", "66.0")
+    mgr._last_heating_call_utc["living_room"] = datetime.now(UTC) - timedelta(
+        minutes=90
+    )
+    await mgr.async_evaluate()
+    assert mgr.cost_estimates["chosen_cost_per_hr"] > 0.0
+
+    # M-NEW-3: 4 rooms on a 36k ODU at 45°F (3 rooms steady at 68.2°F, 1 room calling at 67.9°F),
+    # 100% HP dispatch MUST have chosen == heat_pump_baseline (savings_vs_hp == 0.0) & OPTIMIZED status!
+    hass.states.async_set("sensor.outdoor_temp", "45.0")
+    hass.states.async_set("sensor.rm1_temp", "67.9")
+    for idx in (2, 3, 4):
+        hass.states.async_set(f"sensor.rm{idx}_temp", "68.2")
+
+    conf_m3 = {
+        CONF_NAME: "M-NEW-3 HP Identity",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_CONTROL_ENABLED: True,
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.25,
+            CONF_GAS_COST_PER_THERM: 1.88,
+        },
+        CONF_PRODUCERS: {
+            "odu1": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 36000.0,
+            },
+            "boiler1": {
+                CONF_TYPE: "modulating_boiler",
+                CONF_PROFILE: "generic/modulating_condensing_boiler.json",
+                CONF_NOMINAL_BTU: 100000.0,
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: f"rm_{idx}",
+                CONF_NAME: f"Room {idx}",
+                CONF_TEMP_SENSOR: f"sensor.rm{idx}_temp",
+                CONF_FLOOR_AREA: 400.0,
+                CONF_ENVELOPE_SCORE: 4.0,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 9000.0,
+                    },
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler1",
+                    },
+                ],
+            }
+            for idx in (1, 2, 3, 4)
+        ],
+    }
+    mgr3 = HvacFusionManager(hass, conf_m3, entry_id="test_m_new_3")
+    await mgr3.async_init()
+    await mgr3.async_evaluate()
+
+    assert mgr3.cost_estimates["chosen_cost_per_hr"] > 0.0
+    assert (
+        abs(
+            mgr3.cost_estimates["chosen_cost_per_hr"]
+            - mgr3.cost_estimates["heat_pump_baseline_cost_per_hr"]
+        )
+        < 1e-6
+    )
+    assert mgr3.cost_estimates["savings_vs_heat_pump_per_hr"] == 0.0
+    assert (
+        mgr3.cost_estimates["dispatch_status"]
+        == DispatchEfficiencyStatus.OPTIMIZED.value
+    )

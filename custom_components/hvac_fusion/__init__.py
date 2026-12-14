@@ -265,6 +265,7 @@ class HvacFusionManager:
         )
         self._cycling_state: dict[str, bool] = {}
         self._cycling_logged: set[str] = set()
+        self._overshoot_standby: set[str] = set()
 
         self.topology: SystemTopology | None = None
         self.tariffs: TariffSchedule | None = None
@@ -304,6 +305,7 @@ class HvacFusionManager:
         self.cumulative_gross_savings_vs_heat_pump: float = 0.0
         self._last_cost_eval_utc: datetime | None = None
         self._space_mass_temps: dict[str, float] = {}
+        self._last_heating_call_utc: dict[str, datetime] = {}
         self._last_profile_check: datetime | None = None
         self._boiler_call_start_utc: dict[str, datetime] = {}
         self._boiler_phys_seen: set[str] = set()
@@ -1063,8 +1065,14 @@ class HvacFusionManager:
                     pass
         return 35.0
 
-    # Space is definitely not calling when indoor temp exceeds heating setpoint by this margin
-    COST_NOT_CALLING_OVERSHOOT_F = 2.0
+    # Fallback plateau overshoot margin above heat_to (°F) when coordinator config unavailable
+    COST_NOT_CALLING_OVERSHOOT_F = 0.6
+    # Mini-split heating overshoot standby hysteresis (mitigates multi-split thermo-off fan bleed)
+    MINI_SPLIT_OVERSHOOT_OFF_F = 2.0
+    MINI_SPLIT_OVERSHOOT_REARM_F = 1.0
+    # Recent heating call window (minutes) during which an idle space inside the plateau band
+    # continues smooth steady-state billing across normal thermostat hysteresis off-cycles
+    COST_RECENT_CALL_LATCH_MINUTES = 45.0
     # 15-minute RC time constant for smoothed thermal-mass temperature tracking
     COST_MASS_EMA_TAU_HOURS = 0.25
 
@@ -1157,10 +1165,28 @@ class HvacFusionManager:
         overhead_reasons: list[str] = []
 
         safety_band = self.coordinator.config.heat_pump_min_temp_safety_band_f
+        deadband_buf = getattr(
+            self.coordinator.config, "deadband_maintenance_buffer_f", 0.5
+        )
+        overshoot_margin = (
+            float(deadband_buf) + 0.1
+            if isinstance(deadband_buf, int | float)
+            and not isinstance(deadband_buf, bool)
+            else self.COST_NOT_CALLING_OVERSHOOT_F
+        )
         boiler_call_mins = self._get_boiler_call_minutes(now_utc)
         hp_load_fractions = (
             plan.diagnostics.space_hp_load_fractions
             if (plan and plan.diagnostics and plan.diagnostics.space_hp_load_fractions)
+            else {}
+        )
+        odu_load_fractions = (
+            plan.diagnostics.odu_load_fractions
+            if (
+                plan
+                and plan.diagnostics
+                and getattr(plan.diagnostics, "odu_load_fractions", None)
+            )
             else {}
         )
 
@@ -1186,9 +1212,12 @@ class HvacFusionManager:
             z: sum(vals) / len(vals) for z, vals in zone_temp_samples.items() if vals
         }
 
-        # Pass 1: compute per-space heating load and collect calling boiler zones for baseline
+        # Pass 1: compute per-space heating load and collect counterfactual whole-house loads
         space_loads: list[tuple[Space, SpaceCondition, float, bool, bool]] = []
         calling_zones_by_boiler: dict[str, set[str]] = {}
+        baseline_load_by_fuel_producer: dict[str, float] = {}
+        baseline_odu_loads_btu: dict[str, float] = {}
+        dispatched_odu_loads_btu: dict[str, float] = {}
 
         for space in self.topology.spaces:
             cond = space_conditions.get(space.id)
@@ -1209,6 +1238,7 @@ class HvacFusionManager:
             self._space_mass_temps[space.id] = new_mass_temp
 
             if cond.window_open or cond.comfort.heat_to is None:
+                self._last_heating_call_utc.pop(space.id, None)
                 continue
 
             entity = self.space_entities.get(space.id)
@@ -1216,10 +1246,15 @@ class HvacFusionManager:
                 HVACMode.OFF,
                 HVACMode.COOL,
             ):
+                self._last_heating_call_utc.pop(space.id, None)
                 continue
 
             s_dir_check = plan.space_directives.get(space.id) if plan else None
-            if s_dir_check is not None and s_dir_check.hvac_mode == HvacMode.COOL:
+            if s_dir_check is not None and s_dir_check.hvac_mode in (
+                HvacMode.COOL,
+                HvacMode.OFF,
+            ):
+                self._last_heating_call_utc.pop(space.id, None)
                 continue
 
             # Classify available producers so zero-load spaces still report $0.00/hr rather than unknown
@@ -1237,12 +1272,88 @@ class HvacFusionManager:
             if not space_has_hp and not space_has_fuel:
                 continue
 
-            # If space is clearly above heating setpoint (setback coast-down, solar/cooking/stairwell heat),
-            # emitters are not calling: instantaneous heating load is 0.0.
-            if (
-                cond.current_temp
-                >= cond.comfort.heat_to + self.COST_NOT_CALLING_OVERSHOOT_F
-            ):
+            # Determine whether space is actively calling for heat:
+            # - Accept positive physical HEATING/PREHEATING from any emitter in the space.
+            # - Only trust a negative (idle/off) physical verdict when ALL active emitters
+            #   (or all emitters in dry-run shadow mode) expose live hvac_action telemetry.
+            # - Otherwise fall back to plan action == HEATING and current_temp <= heat_to.
+            active_ids_check = (
+                set(s_dir_check.active_delivery_unit_ids)
+                if (
+                    self.control_enabled
+                    and s_dir_check is not None
+                    and s_dir_check.active_delivery_unit_ids
+                )
+                else {em.id for em in space.emitters}
+            )
+            active_total_count = 0
+            telemetry_active_count = 0
+            phys_calling_heat = False
+            for emitter in space.emitters:
+                is_active_em = emitter.id in active_ids_check
+                if is_active_em:
+                    active_total_count += 1
+                ent_id = self.emitter_entity_map.get(emitter.id)
+                if not ent_id:
+                    continue
+                st = self.hass.states.get(ent_id)
+                if not st or st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                    continue
+                raw_action = st.attributes.get("hvac_action")
+                if raw_action is not None and str(raw_action).strip() != "":
+                    if is_active_em:
+                        telemetry_active_count += 1
+                    if str(raw_action).lower() in (
+                        HVACAction.HEATING,
+                        HVACAction.PREHEATING,
+                    ):
+                        phys_calling_heat = True
+            all_active_have_telemetry = (
+                active_total_count > 0 and telemetry_active_count == active_total_count
+            )
+            plan_calling_heat = bool(
+                s_dir_check is not None
+                and s_dir_check.action == HvacAction.HEATING
+                and cond.current_temp <= cond.comfort.heat_to
+            )
+            if phys_calling_heat:
+                is_calling_heat = True
+            elif all_active_have_telemetry:
+                is_calling_heat = False
+            else:
+                is_calling_heat = plan_calling_heat
+            if is_calling_heat:
+                self._last_heating_call_utc[space.id] = now_utc
+
+            # Gate passive overnight coast-down and passively overshooting rooms to $0.00/hr,
+            # while keeping smooth steady-state plateau billing across normal thermostat off-cycles
+            # and non-telemetry modulating inverters holding steady slightly above setpoint.
+            within_plateau_band = (
+                cond.current_temp < cond.comfort.heat_to + overshoot_margin
+            )
+            last_call = self._last_heating_call_utc.get(space.id)
+            recently_called = last_call is not None and (
+                now_utc - last_call
+            ).total_seconds() <= (self.COST_RECENT_CALL_LATCH_MINUTES * 60.0)
+            mass_rate_f_per_hr = (dt_mass / dt_hours) if dt_hours > 0.0 else 0.0
+            is_startup_plateau = (
+                last_call is None and within_plateau_band and dt_mass >= 0.0
+            )
+            is_non_telemetry_holding_plateau = (
+                not all_active_have_telemetry
+                and within_plateau_band
+                and mass_rate_f_per_hr >= -0.25
+            )
+            should_bill = is_calling_heat or (
+                within_plateau_band
+                and (
+                    recently_called
+                    or is_startup_plateau
+                    or is_non_telemetry_holding_plateau
+                )
+            )
+
+            if not should_bill:
                 load_btu = 0.0
             else:
                 load_btu = space.estimated_heat_loss_btu_per_hr(
@@ -1267,11 +1378,83 @@ class HvacFusionManager:
                 continue
 
             space_loads.append((space, cond, load_btu, space_has_hp, space_has_fuel))
+            fuel_prods_seen: set[str] = set()
+            hp_emitters_in_space: list[Any] = []
             for emitter in space.emitters:
-                if isinstance(emitter, HydronicEmitter):
-                    calling_zones_by_boiler.setdefault(emitter.producer_id, set()).add(
-                        emitter.zone_id
+                prod = self.topology.get_producer(emitter.producer_id)
+                if prod is None:
+                    continue
+                if isinstance(prod, InverterHeatPumpProducer):
+                    if prod.is_within_envelope(outdoor_temp, safety_band_f=safety_band):
+                        hp_emitters_in_space.append(emitter)
+                else:
+                    if isinstance(emitter, HydronicEmitter):
+                        calling_zones_by_boiler.setdefault(
+                            emitter.producer_id, set()
+                        ).add(emitter.zone_id)
+                    if emitter.producer_id not in fuel_prods_seen:
+                        fuel_prods_seen.add(emitter.producer_id)
+                        baseline_load_by_fuel_producer[emitter.producer_id] = (
+                            baseline_load_by_fuel_producer.get(emitter.producer_id, 0.0)
+                            + load_btu
+                        )
+            if hp_emitters_in_space:
+                tot_nom = sum(
+                    max(1.0, getattr(em, "nominal_btu", 12000.0))
+                    for em in hp_emitters_in_space
+                )
+                for em in hp_emitters_in_space:
+                    head_nom = max(1.0, getattr(em, "nominal_btu", 12000.0))
+                    head_load = min(load_btu * (head_nom / tot_nom), head_nom)
+                    baseline_odu_loads_btu[em.producer_id] = (
+                        baseline_odu_loads_btu.get(em.producer_id, 0.0) + head_load
                     )
+                if s_dir_check is not None and s_dir_check.active_delivery_unit_ids:
+                    active_hp_ems = [
+                        em
+                        for em in hp_emitters_in_space
+                        if em.id in s_dir_check.active_delivery_unit_ids
+                    ]
+                    if active_hp_ems:
+                        act_tot_nom = sum(
+                            max(1.0, getattr(em, "nominal_btu", 12000.0))
+                            for em in active_hp_ems
+                        )
+                        for em in active_hp_ems:
+                            head_nom = max(1.0, getattr(em, "nominal_btu", 12000.0))
+                            head_load = min(
+                                load_btu * (head_nom / act_tot_nom), head_nom
+                            )
+                            dispatched_odu_loads_btu[em.producer_id] = (
+                                dispatched_odu_loads_btu.get(em.producer_id, 0.0)
+                                + head_load
+                            )
+
+        # Whole-house counterfactual & dispatched ODU load fractions on the same space_loads basis
+        baseline_odu_load_fractions: dict[str, float] = {}
+        for prod_id, tot_odu_load in baseline_odu_loads_btu.items():
+            prod = self.topology.get_producer(prod_id)
+            if isinstance(prod, InverterHeatPumpProducer):
+                odu_cap = prod.max_capacity_at(outdoor_temp)
+                if odu_cap > 0:
+                    baseline_odu_load_fractions[prod_id] = round(
+                        min(1.0, tot_odu_load / odu_cap), 3
+                    )
+
+        dispatched_odu_load_fractions: dict[str, float] = {}
+        for prod_id, disp_odu_load in dispatched_odu_loads_btu.items():
+            prod = self.topology.get_producer(prod_id)
+            if isinstance(prod, InverterHeatPumpProducer):
+                odu_cap = prod.max_capacity_at(outdoor_temp)
+                if odu_cap > 0:
+                    dispatched_odu_load_fractions[prod_id] = round(
+                        min(1.0, disp_odu_load / odu_cap), 3
+                    )
+        effective_dispatched_odu_lfs = (
+            dispatched_odu_load_fractions
+            if dispatched_odu_load_fractions or plan is not None
+            else odu_load_fractions
+        )
 
         # Build whole-house counterfactual boiler emitter lists for each modulating boiler
         baseline_emitters_by_boiler: dict[str, list[HydronicEmitter]] = {}
@@ -1305,17 +1488,28 @@ class HvacFusionManager:
                     has_hp_emitter = True
 
                 telemetry: dict[str, Any] | None = None
-                if isinstance(producer, ModulatingBoilerProducer):
+                eval_load_btu = load_btu
+                if isinstance(producer, InverterHeatPumpProducer):
+                    if baseline_odu_load_fractions:
+                        telemetry = {"odu_load_fractions": baseline_odu_load_fractions}
+                elif isinstance(producer, ModulatingBoilerProducer):
                     base_ems = baseline_emitters_by_boiler.get(producer.id)
                     if not base_ems and isinstance(emitter, HydronicEmitter):
                         base_ems = zone_primary_emitters.get(
                             (producer.id, emitter.zone_id)
                         ) or [emitter]
+                    eval_load_btu = baseline_load_by_fuel_producer.get(
+                        producer.id, load_btu
+                    )
                     telemetry = {
                         "active_emitters": base_ems,
                         "boiler_call_minutes": boiler_call_mins,
                         "room_temps_by_zone": room_temps_by_zone,
                     }
+                else:
+                    eval_load_btu = baseline_load_by_fuel_producer.get(
+                        producer.id, load_btu
+                    )
 
                 try:
                     cost_mmbtu, _ = (
@@ -1324,7 +1518,7 @@ class HvacFusionManager:
                             outdoor_temp_f=outdoor_temp,
                             tariffs=self.tariffs,
                             topology=self.topology,
-                            load_btu=load_btu,
+                            load_btu=eval_load_btu,
                             telemetry=telemetry,
                             part_load=True,
                             safety_band_f=safety_band,
@@ -1338,9 +1532,40 @@ class HvacFusionManager:
                 unit_costs[emitter.id] = cost_mmbtu
                 active_cost = cost_mmbtu
 
-                # For an actively running modulating boiler, use the actual coalition
-                # efficiency evaluated by the coordinator plan for the chosen cost.
-                if isinstance(producer, ModulatingBoilerProducer) and plan:
+                # For chosen/active dispatch cost, use actual dispatched ODU load fraction
+                # (computed on the same space_loads basis) for heat pumps and actual active
+                # efficiency for fossil producers.
+                if (
+                    isinstance(producer, InverterHeatPumpProducer)
+                    and producer.id in effective_dispatched_odu_lfs
+                    and effective_dispatched_odu_lfs.get(producer.id)
+                    != baseline_odu_load_fractions.get(producer.id)
+                ):
+                    try:
+                        dispatched_cost, _ = (
+                            self.coordinator.economics.evaluate_delivery_unit_cost(
+                                delivery_unit=emitter,
+                                outdoor_temp_f=outdoor_temp,
+                                tariffs=self.tariffs,
+                                topology=self.topology,
+                                load_btu=eval_load_btu,
+                                telemetry={
+                                    "odu_load_fractions": effective_dispatched_odu_lfs
+                                },
+                                part_load=True,
+                                safety_band_f=safety_band,
+                                load_fraction=load_fraction,
+                            )
+                        )
+                        if dispatched_cost != float("inf") and dispatched_cost >= 0.0:
+                            active_cost = dispatched_cost
+                    except (ZeroDivisionError, ValueError, TypeError) as err:
+                        _LOGGER.debug(
+                            "Skipping dispatched ODU cost override for %s: %s",
+                            emitter.id,
+                            err,
+                        )
+                elif not isinstance(producer, InverterHeatPumpProducer) and plan:
                     p_dir = plan.producer_directives.get(producer.id)
                     if (
                         p_dir
@@ -1348,9 +1573,32 @@ class HvacFusionManager:
                         and p_dir.estimated_efficiency is not None
                         and p_dir.estimated_efficiency > 0
                     ):
-                        active_cost = producer.cost_per_mmbtu_at_efficiency(
-                            self.tariffs, p_dir.estimated_efficiency
-                        )
+                        if hasattr(producer, "cost_per_mmbtu_at_efficiency"):
+                            active_cost = producer.cost_per_mmbtu_at_efficiency(
+                                self.tariffs, p_dir.estimated_efficiency
+                            )
+                        else:
+                            f_type = getattr(
+                                producer, "fuel_type", FuelType.NATURAL_GAS
+                            )
+                            if f_type == FuelType.PROPANE:
+                                base_f = (
+                                    self.tariffs.propane_cost_per_gal / 0.0915
+                                    if self.tariffs.propane_cost_per_gal > 0
+                                    else 0.0
+                                )
+                                active_cost = base_f / p_dir.estimated_efficiency
+                            elif f_type == FuelType.OIL:
+                                base_f = (
+                                    self.tariffs.oil_cost_per_gal / 0.1385
+                                    if self.tariffs.oil_cost_per_gal > 0
+                                    else 0.0
+                                )
+                                active_cost = base_f / p_dir.estimated_efficiency
+                            else:
+                                active_cost = self.tariffs.gas_cost_per_therm / (
+                                    p_dir.estimated_efficiency * 0.100
+                                )
                 active_unit_costs[emitter.id] = active_cost
 
                 if isinstance(producer, InverterHeatPumpProducer):
@@ -1594,7 +1842,10 @@ class HvacFusionManager:
                 raw_action = st.attributes.get("hvac_action")
                 if raw_action is not None and str(raw_action).strip() != "":
                     definitive_entities += 1
-                    if str(raw_action).lower() == HVACAction.HEATING:
+                    if str(raw_action).lower() in (
+                        HVACAction.HEATING,
+                        HVACAction.PREHEATING,
+                    ):
                         phys_heating = True
                         lc = getattr(st, "last_changed", None)
                         if isinstance(lc, datetime):
@@ -1703,7 +1954,7 @@ class HvacFusionManager:
                         active_emitters=None,
                         outdoor_temp_f=outdoor_temp,
                         call_minutes=0.0,
-                        load_btu=0.0,
+                        load_btu=None,
                     )
                     p_dir.estimated_supply_temp_f = fresh.supply_temp_f
                     p_dir.estimated_return_temp_f = fresh.return_temp_f
@@ -2097,11 +2348,27 @@ class HvacFusionManager:
                         )
 
         # 2. Mini-Split Indoor Heads
+        spaces_topo_by_id = (
+            {sp.id: sp for sp in self.topology.spaces} if self.topology else {}
+        )
         for s_id, s_dir in plan.space_directives.items():
             s_conf = spaces_by_id.get(s_id)
-            for e_id, e_type in self.emitter_types.items():
-                if e_type != "mini_split" or not e_id.startswith(f"{s_id}_"):
-                    continue
+            topo_space = spaces_topo_by_id.get(s_id)
+            if topo_space is not None:
+                space_mini_split_ids = [
+                    em.id
+                    for em in topo_space.emitters
+                    if self.emitter_types.get(em.id)
+                    == EmitterConfigType.MINI_SPLIT.value
+                ]
+            else:
+                space_mini_split_ids = [
+                    e_id
+                    for e_id, e_type in self.emitter_types.items()
+                    if e_type == EmitterConfigType.MINI_SPLIT.value
+                    and e_id.startswith(f"{s_id}_")
+                ]
+            for e_id in space_mini_split_ids:
                 entity_id = self.emitter_entity_map.get(e_id)
                 if not entity_id:
                     continue
@@ -2136,6 +2403,7 @@ class HvacFusionManager:
                     is_clamped = clamped_temp != ideal_temp
 
                     if is_clamped:
+                        self._overshoot_standby.discard(e_id)
                         if e_id not in self._cycling_logged:
                             _LOGGER.warning(
                                 "Mini-split %s: ideal_temp %.1f clamped to %.1f (min=%s, max=%s)."
@@ -2390,10 +2658,69 @@ class HvacFusionManager:
                                             blocking=True,
                                         )
                     else:
-                        # Not clamped: clear cycling tracking and normal actuation
+                        # Not clamped: clear clamping-cycling tracking
                         if e_id in self._cycling_state:
                             del self._cycling_state[e_id]
                         self._cycling_logged.discard(e_id)
+
+                        # Heating overshoot standby hysteresis: command mini-split OFF
+                        # (stopping thermo-off fan & closing louver) when space temp sits
+                        # well above space target `base_temp` to mitigate multi-split bleed.
+                        curr_space_temp = (
+                            self.get_space_current_temp(s_conf) if s_conf else None
+                        )
+                        is_rapid = (
+                            getattr(s_dir, "recovery_mode", RecoveryMode.AUTO)
+                            == RecoveryMode.RAPID_ALL_SOURCES
+                        )
+                        if (
+                            desired_mode == HVACMode.HEAT
+                            and curr_space_temp is not None
+                            and not is_rapid
+                        ):
+                            off_thresh = base_temp + self.MINI_SPLIT_OVERSHOOT_OFF_F
+                            rearm_thresh = base_temp + self.MINI_SPLIT_OVERSHOOT_REARM_F
+                            if (
+                                e_id not in self._overshoot_standby
+                                and curr_space_temp >= off_thresh
+                            ):
+                                self._overshoot_standby.add(e_id)
+                                _LOGGER.info(
+                                    "Overshoot standby OFF mini-split %s: "
+                                    "space_temp %.1f >= %.1f (target=%.1f)",
+                                    entity_id,
+                                    curr_space_temp,
+                                    off_thresh,
+                                    base_temp,
+                                )
+                            elif (
+                                e_id in self._overshoot_standby
+                                and curr_space_temp <= rearm_thresh
+                            ):
+                                self._overshoot_standby.discard(e_id)
+                                _LOGGER.info(
+                                    "Overshoot standby re-arming mini-split %s: "
+                                    "space_temp %.1f <= %.1f (target=%.1f)",
+                                    entity_id,
+                                    curr_space_temp,
+                                    rearm_thresh,
+                                    base_temp,
+                                )
+                        else:
+                            self._overshoot_standby.discard(e_id)
+
+                        if e_id in self._overshoot_standby:
+                            if state and state.state != HVACMode.OFF and not dry_run:
+                                await self.hass.services.async_call(
+                                    "climate",
+                                    "set_hvac_mode",
+                                    {
+                                        "entity_id": entity_id,
+                                        "hvac_mode": HVACMode.OFF,
+                                    },
+                                    blocking=True,
+                                )
+                            continue
 
                         curr_mode = state.state if state else None
                         curr_temp = (
@@ -2428,10 +2755,11 @@ class HvacFusionManager:
                                     blocking=True,
                                 )
                 else:
-                    # Mini-split head inactive -> clear cycling and set hvac_mode: "off"
+                    # Mini-split head inactive -> clear cycling/standby and set hvac_mode: "off"
                     if e_id in self._cycling_state:
                         del self._cycling_state[e_id]
                     self._cycling_logged.discard(e_id)
+                    self._overshoot_standby.discard(e_id)
                     if state and state.state != "off":
                         _LOGGER.info("Set mini-split %s mode to off", entity_id)
                         if not dry_run:
