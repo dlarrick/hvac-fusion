@@ -6,7 +6,7 @@
         "description": "Configure the HVAC Fusion coordinator. You can register equipment, spaces, and tariffs after setup via Configure.",
         "data": {
           "name": "Coordinator Name",
-          "outdoor_temperature_entity": "Outdoor Temperature Sensor",
+          "outdoor_temperature_entity": "Outdoor Temperature Sensor or Weather Entity",
           "solar_export_entity": "Solar Export Sensor (Optional)",
           "control_enabled": "Enable Physical Control (Uncheck for Dry-Run mode)"
         }
@@ -40,10 +40,14 @@
       },
       "global_settings": {
         "title": "Environmental Sensors",
-        "description": "Configure outdoor weather sensor and solar generation export sensor.",
+        "description": "Configure primary and optional fallback outdoor temperature sources and solar generation export sensor.",
         "data": {
-          "outdoor_temperature_entity": "Outdoor Temperature Sensor",
+          "outdoor_temperature_entity": "Primary Outdoor Temperature Sensor or Weather Entity",
+          "outdoor_temperature_fallback_entities": "Fallback Outdoor Temperature Sources (Optional, in priority order)",
           "solar_export_entity": "Solar Export Sensor (Optional)"
+        },
+        "data_description": {
+          "outdoor_temperature_fallback_entities": "Ordered backup sensor or weather entities used automatically if the primary outdoor sensor goes offline or stale."
         }
       },
       "policies_menu": {
@@ -196,7 +200,9 @@
         "data": {
           "name": "Space Name",
           "id": "Space ID (Optional slug, auto-generated from Name)",
-          "temp_sensor": "Room Temperature Sensor",
+          "temp_sensor": "Primary Room Temperature Sensor",
+          "temp_sensors": "Additional Temperature Sensors (Optional)",
+          "occupancy_sensors": "Room Occupancy / Presence Sensors (Optional)",
           "floor_area_sqft": "Floor Area (sq ft)",
           "ceiling_height_ft": "Ceiling Height (ft)",
           "envelope_score": "Insulation & Air Sealing (1-10)",
@@ -217,6 +223,8 @@
         },
         "data_description": {
           "id": "Unique identifier for this space. Leave blank to auto-generate from the space name.",
+          "temp_sensors": "Additional room or emitter temperature sensors in this space. Co-located sensors sharing a Home Assistant Area fuse into one room vote; off mini-splits are automatically down-weighted.",
+          "occupancy_sensors": "Optional room occupancy/presence sensors (e.g. Ecobee SmartSensors, mmWave/PIR) used to weight occupied rooms higher and let proven-empty rooms float.",
           "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House).",
           "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab).",
           "priority": "Higher number wins when spaces sharing an outdoor mini-split unit request conflicting modes (heating vs. cooling).",
@@ -240,7 +248,9 @@
         "description": "Update settings for this space.",
         "data": {
           "name": "Space Name",
-          "temp_sensor": "Room Temperature Sensor",
+          "temp_sensor": "Primary Room Temperature Sensor",
+          "temp_sensors": "Additional Temperature Sensors (Optional)",
+          "occupancy_sensors": "Room Occupancy / Presence Sensors (Optional)",
           "floor_area_sqft": "Floor Area (sq ft)",
           "ceiling_height_ft": "Ceiling Height (ft)",
           "envelope_score": "Insulation & Air Sealing (1-10)",
@@ -252,6 +262,8 @@
           "delete_space": "Delete this space (including its emitters and presets)"
         },
         "data_description": {
+          "temp_sensors": "Additional room or emitter temperature sensors in this space. Co-located sensors sharing a Home Assistant Area fuse into one room vote; off mini-splits are automatically down-weighted.",
+          "occupancy_sensors": "Optional room occupancy/presence sensors (e.g. Ecobee SmartSensors, mmWave/PIR) used to weight occupied rooms higher and let proven-empty rooms float.",
           "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House).",
           "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab).",
           "priority": "Higher number wins when spaces sharing an outdoor mini-split unit request conflicting modes (heating vs. cooling).",
@@ -429,6 +441,12 @@
       "estimated_heat_pump_baseline_cost_rate": {
         "name": "Estimated heat pump baseline cost rate"
       }
+    }
+  },
+  "issues": {
+    "outdoor_temp_unavailable": {
+      "title": "HVAC Fusion outdoor temperature unavailable",
+      "description": "HVAC Fusion has been unable to read a fresh outdoor temperature from its configured sources ({entities}) for {minutes} minutes. Cost integration is paused and dual-fuel heating is failing safe to auxiliary heating where available. Check your outdoor sensor or add a fallback weather entity in Environmental Sensors; this issue will clear automatically once a valid reading returns."
     }
   }
 }

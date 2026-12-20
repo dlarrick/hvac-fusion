@@ -34,11 +34,13 @@ hvac-fusion/
 │       ├── __init__.py               # HvacFusionManager: entity setup, state gathering, plan dispatching & cycling
 │       ├── climate.py                # HvacFusionSpaceClimate: virtual space climate entities (Tier 2/3)
 │       ├── config_flow.py            # UI Setup & Options Flow (4-menu configuration hub)
-│       ├── const.py                  # Domain constants, configuration keys, and defaults
+│       ├── const.py                  # Domain constants, enums, configuration keys, and defaults
+│       ├── diagnostics.py            # Standard HA Diagnostics download (outdoor provenance, synthesis breakdown)
 │       ├── frontend_loader.py        # Uncached, version-fingerprinted Lovelace resource auto-loader
 │       ├── icons.json                # Custom icon mapping definitions
 │       ├── manifest.json             # Home Assistant integration manifest & dependency pins
 │       ├── sensor.py                 # Diagnostic & advisory sensors (crossover temp, COP, producer states)
+│       ├── sensor_synthesis.py       # Pure-Python two-stage (Sensors -> Room -> Space) temp synthesis engine
 │       ├── services.yaml             # Service call schemas
 │       └── strings.json              # Source UI translation strings
 ├── docs/
@@ -80,7 +82,8 @@ hvac-fusion/
     ├── test_manager.py               # Manager lifecycle, topology generation, tariff sensors
     ├── test_rapid_recovery_and_hydronics.py # Rapid all-sources recovery, boiler call-duration ramp, topology defaults
     ├── test_sensor.py                # Diagnostic sensor state and attribute updates
-    └── test_sensor_unavailable.py    # Graceful fallback on unavailable/unknown entity sensors
+    ├── test_sensor_synthesis.py      # Two-stage space temp synthesis, HA Area grouping, diagnostics & UI
+    └── test_sensor_unavailable.py    # Graceful fallback on unavailable/unknown & outdoor sensor resilience
 ```
 
 ---
@@ -104,7 +107,7 @@ Each living space configured in HVAC Fusion is exposed as a virtual `climate` en
 * Supports `HEAT_COOL`, `HEAT`, `COOL`, and `OFF`.
 * Maps preset modes to Home Assistant `schedule` entities or manual overrides.
 * Restores active preset modes and target temperature setpoints across Home Assistant restarts via `RestoreEntity` (`async_get_last_state`).
-* Exposes clean room-level state attributes (`space_id`, `preset_mode`, `active_producer`, `active_producers`, `active_delivery_units`, `cycling_emitters`, `overshoot_standby_emitters`, `phase`, `in_recovery`, `rapid_recovery`, `rapid_recovery_until_satisfied`, `rapid_recovery_remaining_minutes`, `supplemental_active`, `hp_load_fraction`, `window_open`, `explanation`).
+* Exposes clean room-level state attributes (`space_id`, `preset_mode`, `active_producer`, `active_producers`, `active_delivery_units`, `cycling_emitters`, `overshoot_standby_emitters`, `phase`, `in_recovery`, `rapid_recovery`, `rapid_recovery_until_satisfied`, `rapid_recovery_remaining_minutes`, `supplemental_active`, `hp_load_fraction`, `physical_temperature`, `temp_uncertainty_f`, `temp_confidence_range`, `temp_sensor_degraded`, `window_open`, `explanation`).
 * **Service Interactions & Hold Modes:** Supports custom integration services (e.g. `acquire_schedule_lock`, `release_schedule_lock`, `comfort_boost`, and `rapid_recovery`). State attributes reflect active overrides (e.g., `schedule_editing: true/false`, `current_boost: float`, `rapid_recovery: true/false`).
 * **Polling Invariant:** Must strictly enforce `_attr_should_poll = False` to prevent unwanted 30-second background polling timers.
 
@@ -121,7 +124,7 @@ Allows full UI-based setup and ongoing reconfiguration via Home Assistant Settin
 * **Options Flow (4-Menu Configuration Hub):**
   1. **Environmental Sensors:** Outdoor temperature sensor entity and optional solar export sensor entity.
   2. **Producers Hub:** Add, edit, or delete heating/cooling equipment (heat pumps, modulating boilers, atmospheric boilers, steam boilers, furnaces). Configures equipment nominal capacity (BTU), selects generalized profiles (or manual), and applies conditional visibility for fuel types and ODR settings.
-  3. **Spaces & Emitters Hub:** Add, edit, or delete living spaces with room temperature sensors, floor area, ceiling height, arbitration priority (1–10), window/door binary sensors, and shared boiler roles (`independent`, `primary`, `secondary`). Includes nested sub-flows for:
+  3. **Spaces & Emitters Hub:** Add, edit, or delete living spaces with primary & curated additional temperature sensors (`temp_sensor`, `temp_sensors`), room occupancy sensors (`occupancy_sensors`), floor area, ceiling height, arbitration priority (1–10), window/door binary sensors, and shared boiler roles (`independent`, `primary`, `secondary`). Includes nested sub-flows for:
      * **Emitters:** Attach mini-split heads, hydronic loops, or furnace registers to producers and physical actuation entities (`climate` or `switch`), with setpoint offsets, hydronic emitter characteristics, and mini-split head ratings.
      * **Schedule Presets:** Add or edit space preset modes linked directly to Home Assistant `schedule` entities.
   4. **Tariffs, Safety Limits & Operational Policies:** Grouped into visual sections for electric, gas, propane, and oil tariffs (with live sensor/helper support and static fallbacks), heat pump low-ambient safety band, physical control toggle (dry-run mode), setpoint cycling band, and evaluation interval.

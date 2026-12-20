@@ -212,6 +212,16 @@ class HvacFusionEconomicCrossoverTemperatureSensor(HvacFusionSensorBase):
         attrs["advisory_only"] = not bool(
             getattr(self.manager, "emitter_entity_map", None)
         )
+        source = getattr(self.manager, "outdoor_temp_source", None)
+        attrs["outdoor_temp_source"] = (
+            source.value if hasattr(source, "value") else source
+        )
+        attrs["outdoor_temp_entity"] = getattr(
+            self.manager, "outdoor_temp_active_entity", None
+        )
+        attrs["outdoor_temp_age_minutes"] = getattr(
+            self.manager, "outdoor_temp_age_minutes", None
+        )
         return attrs
 
 
