@@ -3,6 +3,11 @@
 from unittest.mock import patch
 
 import pytest
+from homeassistant import config_entries, data_entry_flow
+from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant.common import MockConfigEntry
+
 from custom_components.hvac_fusion.const import (
     CONF_CEILING_HEIGHT,
     CONF_CONTROL_ENABLED,
@@ -36,10 +41,6 @@ from custom_components.hvac_fusion.const import (
     CONF_ZONE_ID,
     DOMAIN,
 )
-from homeassistant import config_entries, data_entry_flow
-from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
-from homeassistant.core import HomeAssistant
-from pytest_homeassistant.common import MockConfigEntry
 
 
 @pytest.mark.asyncio
@@ -1547,3 +1548,57 @@ async def test_options_flow_advisory_only_emitters_without_entity_id(
         assert emitters[0][CONF_NOMINAL_BTU] == 15000.0
         assert CONF_ENTITY_ID not in emitters[1]
         assert emitters[1][CONF_TYPE] == "hydronic"
+
+
+@pytest.mark.asyncio
+async def test_options_flow_outdoor_temp_weather_and_fallbacks(
+    hass: HomeAssistant,
+) -> None:
+    """Test Environmental Sensors accepts weather.* entities and deduplicates fallbacks."""
+    from custom_components.hvac_fusion.const import (
+        CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="HVAC Fusion",
+        data={
+            CONF_NAME: "HVAC Fusion",
+            CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.pws_outdoor",
+            CONF_TARIFFS: {},
+            CONF_PRODUCERS: {},
+            CONF_SPACES: [],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "global_settings"}
+    )
+    assert result["step_id"] == "global_settings"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_OUTDOOR_TEMPERATURE_ENTITY: "weather.home_primary",
+            CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES: [
+                "weather.home_primary",
+                "sensor.odu_outdoor",
+                "weather.nws_backup",
+                "sensor.odu_outdoor",
+            ],
+        },
+    )
+    assert result["step_id"] == "init"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "finish"}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is data_entry_flow.FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_OUTDOOR_TEMPERATURE_ENTITY] == "weather.home_primary"
+    assert result["data"][CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES] == [
+        "sensor.odu_outdoor",
+        "weather.nws_backup",
+    ]

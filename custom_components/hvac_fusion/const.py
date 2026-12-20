@@ -1,5 +1,6 @@
 """Constants for the HVAC Fusion integration."""
 
+from datetime import timedelta
 from enum import Enum
 
 DOMAIN = "hvac_fusion"
@@ -31,8 +32,23 @@ class EmitterConfigType(str, Enum):
     FURNACE = "furnace"
 
 
+class OutdoorTempSource(str, Enum):
+    """Provenance of the currently resolved outdoor temperature reading."""
+
+    PRIMARY = "primary"
+    FALLBACK = "fallback"
+    CACHED = "cached"
+    UNAVAILABLE = "unavailable"
+
+
 CONF_OUTDOOR_TEMPERATURE_ENTITY = "outdoor_temperature_entity"
+CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES = "outdoor_temperature_fallback_entities"
 CONF_SOLAR_EXPORT_ENTITY = "solar_export_entity"
+
+OUTDOOR_TEMP_STALE_AFTER = timedelta(hours=2)
+OUTDOOR_TEMP_READING_TTL = timedelta(minutes=90)
+OUTDOOR_TEMP_REPAIR_THRESHOLD = timedelta(minutes=30)
+OUTDOOR_TEMP_UNAVAILABLE_ISSUE_ID = "outdoor_temp_unavailable"
 CONF_TARIFFS = "tariffs"
 CONF_GAS_COST_PER_THERM = "gas_cost_per_therm"
 CONF_PROPANE_COST_PER_GAL = "propane_cost_per_gal"

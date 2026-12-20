@@ -37,6 +37,7 @@ from .const import (
     CONF_OIL_COST_PER_GAL,
     CONF_OIL_RATE_SENSOR,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
+    CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
     CONF_PRESETS,
     CONF_PRIORITY,
     CONF_PRODUCER,
@@ -274,7 +275,7 @@ class HvacFusionConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             {
                 vol.Optional(CONF_NAME, default="HVAC Fusion"): str,
                 vol.Required(CONF_OUTDOOR_TEMPERATURE_ENTITY): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
+                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
                 ),
                 vol.Optional(CONF_SOLAR_EXPORT_ENTITY): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor")
@@ -340,9 +341,22 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
         if user_input is not None:
             env_sec = user_input.get("environment_section") or user_input
 
-            self._options[CONF_OUTDOOR_TEMPERATURE_ENTITY] = env_sec[
-                CONF_OUTDOOR_TEMPERATURE_ENTITY
+            primary_out = env_sec[CONF_OUTDOOR_TEMPERATURE_ENTITY]
+            self._options[CONF_OUTDOOR_TEMPERATURE_ENTITY] = primary_out
+            raw_fallbacks = (
+                env_sec.get(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES) or []
+            )
+            fallbacks = [
+                str(eid).strip()
+                for eid in raw_fallbacks
+                if eid and str(eid).strip() != primary_out
             ]
+            if fallbacks:
+                self._options[CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES] = list(
+                    dict.fromkeys(fallbacks)
+                )
+            else:
+                self._options.pop(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES, None)
             if env_sec.get(CONF_SOLAR_EXPORT_ENTITY):
                 self._options[CONF_SOLAR_EXPORT_ENTITY] = env_sec[
                     CONF_SOLAR_EXPORT_ENTITY
@@ -358,7 +372,20 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     CONF_OUTDOOR_TEMPERATURE_ENTITY,
                     default=self._options.get(CONF_OUTDOOR_TEMPERATURE_ENTITY, ""),
                 ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
+                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
+                ),
+                vol.Optional(
+                    CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
+                    default=list(
+                        self._options.get(
+                            CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES, []
+                        )
+                    ),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(
+                        domain=["sensor", "weather"],
+                        multiple=True,
+                    )
                 ),
                 vol.Optional(
                     CONF_SOLAR_EXPORT_ENTITY,

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+import math
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import homeassistant.helpers.config_validation as cv
@@ -28,10 +29,10 @@ from homeassistant.core import (
     SupportsResponse,
 )
 from homeassistant.helpers import discovery
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service import async_extract_entity_ids
 from homeassistant.util import dt as dt_util
-
 from hvac_crossover import (
     AtmosphericBoilerProducer,
     BoilerResetMode,
@@ -87,6 +88,7 @@ from .const import (
     CONF_OIL_COST_PER_GAL,
     CONF_OIL_RATE_SENSOR,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
+    CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
     CONF_PRESETS,
     CONF_PRIMARY_FLOW_GPM,
     CONF_PRIORITY,
@@ -120,9 +122,14 @@ from .const import (
     DEFAULT_RAPID_RECOVERY_DURATION_MINUTES,
     DEFAULT_THERMAL_MASS,
     DOMAIN,
+    OUTDOOR_TEMP_READING_TTL,
+    OUTDOOR_TEMP_REPAIR_THRESHOLD,
+    OUTDOOR_TEMP_STALE_AFTER,
+    OUTDOOR_TEMP_UNAVAILABLE_ISSUE_ID,
     PROFILE_REVALIDATE_INTERVAL_SECONDS,
     DispatchEfficiencyStatus,
     EmitterConfigType,
+    OutdoorTempSource,
 )
 from .profile_store import async_ensure_profiles, resolve_profile_path
 
@@ -181,6 +188,9 @@ CONFIG_SCHEMA = vol.Schema(
         DOMAIN: vol.Schema(
             {
                 vol.Required(CONF_OUTDOOR_TEMPERATURE_ENTITY): cv.entity_id,
+                vol.Optional(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES): vol.All(
+                    cv.ensure_list, [cv.entity_id]
+                ),
                 vol.Optional(CONF_SOLAR_EXPORT_ENTITY): cv.entity_id,
                 vol.Optional(CONF_CONTROL_ENABLED): vol.Coerce(bool),
                 vol.Required(CONF_TARIFFS): vol.Schema(
@@ -309,6 +319,14 @@ class HvacFusionManager:
         self._last_profile_check: datetime | None = None
         self._boiler_call_start_utc: dict[str, datetime] = {}
         self._boiler_phys_seen: set[str] = set()
+        self._last_outdoor_temp: float | None = None
+        self._last_outdoor_temp_utc: datetime | None = None
+        self._last_outdoor_temp_entity: str | None = None
+        self._outdoor_temp_source: OutdoorTempSource = OutdoorTempSource.UNAVAILABLE
+        self._outdoor_temp_active_entity: str | None = None
+        self._outdoor_temp_outage_started_utc: datetime | None = None
+        self._outdoor_temp_issue_active: bool = False
+        self._outdoor_temp_issue_verified_clear: bool = False
 
     @property
     def spaces_config(self) -> list[dict[str, Any]]:
@@ -1049,21 +1067,224 @@ class HvacFusionManager:
                 return True
         return False
 
-    def get_outdoor_temp(self) -> float:
-        out_sensor = self.conf.get(CONF_OUTDOOR_TEMPERATURE_ENTITY)
-        if out_sensor:
-            state = self.hass.states.get(out_sensor)
-            if state and state.state not in ("unavailable", "unknown"):
-                if (
-                    "temperature" in state.attributes
-                    and state.attributes["temperature"] is not None
-                ):
-                    return float(state.attributes["temperature"])
-                try:
-                    return float(state.state)
-                except ValueError:
-                    pass
-        return 35.0
+    @property
+    def outdoor_temperature_entities(self) -> list[str]:
+        """Return deduplicated ordered list of configured outdoor temperature entities."""
+        entities: list[str] = []
+        primary = self.conf.get(CONF_OUTDOOR_TEMPERATURE_ENTITY)
+        if isinstance(primary, str) and primary.strip():
+            entities.append(primary.strip())
+        raw_fallbacks = self.conf.get(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES) or []
+        if isinstance(raw_fallbacks, str):
+            raw_fallbacks = [raw_fallbacks]
+        for eid in raw_fallbacks:
+            if isinstance(eid, str) and eid.strip() and eid.strip() not in entities:
+                entities.append(eid.strip())
+        return entities
+
+    @property
+    def outdoor_temp_source(self) -> OutdoorTempSource:
+        """Return provenance of the most recently resolved outdoor temperature."""
+        return self._outdoor_temp_source
+
+    @property
+    def outdoor_temp_active_entity(self) -> str | None:
+        """Return the entity ID supplying the current (or cached) outdoor temperature."""
+        return self._outdoor_temp_active_entity
+
+    @property
+    def outdoor_temp_age_minutes(self) -> float | None:
+        """Return minutes elapsed since the last live outdoor temperature reading."""
+        if self._last_outdoor_temp_utc is None:
+            return None
+        age_sec = max(
+            0.0,
+            (
+                dt_util.as_utc(dt_util.utcnow())
+                - dt_util.as_utc(self._last_outdoor_temp_utc)
+            ).total_seconds(),
+        )
+        return round(age_sec / 60.0, 1)
+
+    def _clear_outdoor_temp_issue(self) -> None:
+        """Clear any active outdoor-temperature unavailable HA Repair Issue."""
+        had_outage = self._outdoor_temp_outage_started_utc is not None
+        self._outdoor_temp_outage_started_utc = None
+        if not (
+            had_outage
+            or self._outdoor_temp_issue_active
+            or not self._outdoor_temp_issue_verified_clear
+        ):
+            return
+        try:
+            ir.async_delete_issue(self.hass, DOMAIN, OUTDOOR_TEMP_UNAVAILABLE_ISSUE_ID)
+            self._outdoor_temp_issue_active = False
+            self._outdoor_temp_issue_verified_clear = True
+        except Exception:  # noqa: BLE001 - safe under lightweight mocked hass
+            self._outdoor_temp_issue_active = False
+
+    def _record_outdoor_temp_outage(self, now_utc: datetime) -> None:
+        """Track continuous outdoor temperature loss and raise Repair Issue past threshold."""
+        if self._outdoor_temp_outage_started_utc is None:
+            self._outdoor_temp_outage_started_utc = now_utc
+        elapsed = now_utc - self._outdoor_temp_outage_started_utc
+        if elapsed < OUTDOOR_TEMP_REPAIR_THRESHOLD:
+            return
+        minutes = max(1, int(elapsed.total_seconds() // 60))
+        entities_str = ", ".join(self.outdoor_temperature_entities) or "none configured"
+        linked_entry_id: str | None = None
+        if self.entry_id and hasattr(self.hass, "config_entries"):
+            try:
+                if self.hass.config_entries.async_get_entry(self.entry_id) is not None:
+                    linked_entry_id = self.entry_id
+            except Exception:  # noqa: BLE001 - safe under lightweight mocked hass
+                linked_entry_id = None
+        try:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                OUTDOOR_TEMP_UNAVAILABLE_ISSUE_ID,
+                config_entry_id=linked_entry_id,
+                is_fixable=False,
+                is_persistent=True,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="outdoor_temp_unavailable",
+                translation_placeholders={
+                    "minutes": str(minutes),
+                    "entities": entities_str,
+                },
+            )
+            self._outdoor_temp_issue_active = True
+            self._outdoor_temp_issue_verified_clear = False
+        except Exception as err:  # noqa: BLE001 - safe under lightweight mocked hass
+            _LOGGER.debug("Skipping outdoor temp repair issue creation: %s", err)
+
+    @staticmethod
+    def _extract_outdoor_temp_from_state(state: Any, now_utc: datetime) -> float | None:
+        """Extract a fresh, finite outdoor temperature from an HA sensor or weather state."""
+        if state is None:
+            return None
+        raw_state = getattr(state, "state", None)
+        if raw_state is None or str(raw_state).strip().lower() in (
+            STATE_UNAVAILABLE,
+            STATE_UNKNOWN,
+            "none",
+            "",
+        ):
+            return None
+
+        # Check last_reported (updates on every integration poll even when temp is flat)
+        last_reported = getattr(state, "last_reported", None)
+        if isinstance(last_reported, datetime):
+            rep_utc = (
+                dt_util.as_utc(last_reported)
+                if last_reported.tzinfo is not None
+                else last_reported.replace(tzinfo=UTC)
+            )
+            if (now_utc - rep_utc) > OUTDOOR_TEMP_STALE_AFTER:
+                return None
+
+        attrs = getattr(state, "attributes", None) or {}
+        if "temperature" in attrs and attrs["temperature"] is not None:
+            try:
+                val = float(attrs["temperature"])
+                if math.isfinite(val):
+                    return val
+            except (ValueError, TypeError):
+                return None
+        try:
+            val = float(raw_state)
+            return val if math.isfinite(val) else None
+        except (ValueError, TypeError):
+            return None
+
+    def resolve_outdoor_temp(
+        self,
+        now_utc: datetime | None = None,
+        *,
+        update_state: bool = False,
+    ) -> tuple[float | None, OutdoorTempSource, str | None]:
+        """Resolve outdoor temperature via primary -> fallbacks -> LKG cache -> unavailable."""
+        now_ref = (
+            dt_util.as_utc(now_utc)
+            if now_utc is not None
+            else dt_util.as_utc(dt_util.utcnow())
+        )
+        entities = self.outdoor_temperature_entities
+
+        for idx, entity_id in enumerate(entities):
+            state = self.hass.states.get(entity_id)
+            temp = self._extract_outdoor_temp_from_state(state, now_ref)
+            if temp is not None:
+                source = (
+                    OutdoorTempSource.PRIMARY
+                    if idx == 0
+                    else OutdoorTempSource.FALLBACK
+                )
+                if update_state:
+                    if source == OutdoorTempSource.FALLBACK and (
+                        self._outdoor_temp_source != OutdoorTempSource.FALLBACK
+                        or self._outdoor_temp_active_entity != entity_id
+                    ):
+                        _LOGGER.warning(
+                            "Primary outdoor temperature sensor %s unavailable/stale; "
+                            "failing over to fallback %s (%.1f°F)",
+                            entities[0],
+                            entity_id,
+                            temp,
+                        )
+                    self._last_outdoor_temp = temp
+                    self._last_outdoor_temp_utc = now_ref
+                    self._last_outdoor_temp_entity = entity_id
+                    self._outdoor_temp_source = source
+                    self._outdoor_temp_active_entity = entity_id
+                    self._clear_outdoor_temp_issue()
+                return temp, source, entity_id
+
+        # All live configured sources failed; check bounded last-known reading cache
+        if (
+            self._last_outdoor_temp is not None
+            and self._last_outdoor_temp_utc is not None
+        ):
+            age = now_ref - dt_util.as_utc(self._last_outdoor_temp_utc)
+            if timedelta(0) <= age <= OUTDOOR_TEMP_READING_TTL:
+                if update_state:
+                    if self._outdoor_temp_source != OutdoorTempSource.CACHED:
+                        _LOGGER.warning(
+                            "All outdoor temperature sources unavailable (%s); holding "
+                            "last-known %.1f°F from %s (%.0f min old)",
+                            ", ".join(entities),
+                            self._last_outdoor_temp,
+                            self._last_outdoor_temp_entity,
+                            age.total_seconds() / 60.0,
+                        )
+                    self._outdoor_temp_source = OutdoorTempSource.CACHED
+                    self._outdoor_temp_active_entity = self._last_outdoor_temp_entity
+                    if entities:
+                        self._record_outdoor_temp_outage(now_ref)
+                return (
+                    self._last_outdoor_temp,
+                    OutdoorTempSource.CACHED,
+                    self._last_outdoor_temp_entity,
+                )
+
+        if update_state:
+            if self._outdoor_temp_source != OutdoorTempSource.UNAVAILABLE:
+                _LOGGER.warning(
+                    "All outdoor temperature sources unavailable and cache expired (%s); "
+                    "entering degraded fail-safe mode",
+                    ", ".join(entities),
+                )
+            self._outdoor_temp_source = OutdoorTempSource.UNAVAILABLE
+            self._outdoor_temp_active_entity = None
+            if entities:
+                self._record_outdoor_temp_outage(now_ref)
+        return None, OutdoorTempSource.UNAVAILABLE, None
+
+    def get_outdoor_temp(self) -> float | None:
+        """Return resolved outdoor temperature (°F), or None if unavailable."""
+        temp, _source, _eid = self.resolve_outdoor_temp(update_state=False)
+        return temp
 
     # Fallback plateau overshoot margin above heat_to (°F) when coordinator config unavailable
     COST_NOT_CALLING_OVERSHOOT_F = 0.6
@@ -1127,7 +1348,7 @@ class HvacFusionManager:
     def _update_cost_estimates(
         self,
         plan: Any,
-        outdoor_temp: float,
+        outdoor_temp: float | None,
         space_conditions: dict[str, SpaceCondition],
         now_utc: datetime | None = None,
     ) -> None:
@@ -1138,6 +1359,26 @@ class HvacFusionManager:
             return
 
         now_utc = now_utc or dt_util.utcnow()
+        if outdoor_temp is None:
+            # Pause rate computation and cumulative integration while outdoor temp is unavailable
+            # so TOTAL_INCREASING sensors are never polluted with fabricated heat-loss estimates.
+            self.cost_estimates = {
+                "chosen_cost_per_hr": None,
+                "optimal_cost_per_hr": None,
+                "comfort_overhead_cost_per_hr": None,
+                "fossil_fuel_baseline_cost_per_hr": None,
+                "heat_pump_baseline_cost_per_hr": None,
+                "savings_vs_fossil_fuel_per_hr": None,
+                "savings_vs_heat_pump_per_hr": None,
+                "gross_savings_vs_fossil_fuel_per_hr": None,
+                "gross_savings_vs_heat_pump_per_hr": None,
+                "total_heat_loss_btu_per_hr": None,
+                "dispatch_status": DispatchEfficiencyStatus.SUBOPTIMAL.value,
+                "dispatch_overhead_reason": "Outdoor temperature unavailable; cost integration paused",
+            }
+            self._last_cost_eval_utc = now_utc
+            return
+
         dt_hours = (
             min(
                 1.0,
@@ -1979,7 +2220,9 @@ class HvacFusionManager:
             self.coordinator = DualFuelCoordinator(self.topology, CoordinatorConfig())
 
         now_utc = dt_util.utcnow()
-        outdoor_temp = self.get_outdoor_temp()
+        outdoor_temp, _source, _eid = self.resolve_outdoor_temp(
+            now_utc=now_utc, update_state=True
+        )
         self.tariffs = self.get_current_tariffs()
 
         # Reconcile boiler call timers against live physical telemetry before snapshotting
