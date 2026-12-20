@@ -200,7 +200,9 @@
         "data": {
           "name": "Space Name",
           "id": "Space ID (Optional slug, auto-generated from Name)",
-          "temp_sensor": "Room Temperature Sensor",
+          "temp_sensor": "Primary Room Temperature Sensor",
+          "temp_sensors": "Additional Temperature Sensors (Optional)",
+          "occupancy_sensors": "Room Occupancy / Presence Sensors (Optional)",
           "floor_area_sqft": "Floor Area (sq ft)",
           "ceiling_height_ft": "Ceiling Height (ft)",
           "envelope_score": "Insulation & Air Sealing (1-10)",
@@ -221,6 +223,8 @@
         },
         "data_description": {
           "id": "Unique identifier for this space. Leave blank to auto-generate from the space name.",
+          "temp_sensors": "Additional room or emitter temperature sensors in this space. Co-located sensors sharing a Home Assistant Area fuse into one room vote; off mini-splits are automatically down-weighted.",
+          "occupancy_sensors": "Optional room occupancy/presence sensors (e.g. Ecobee SmartSensors, mmWave/PIR) used to weight occupied rooms higher and let proven-empty rooms float.",
           "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House).",
           "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab).",
           "priority": "Higher number wins when spaces sharing an outdoor mini-split unit request conflicting modes (heating vs. cooling).",
@@ -244,7 +248,9 @@
         "description": "Update settings for this space.",
         "data": {
           "name": "Space Name",
-          "temp_sensor": "Room Temperature Sensor",
+          "temp_sensor": "Primary Room Temperature Sensor",
+          "temp_sensors": "Additional Temperature Sensors (Optional)",
+          "occupancy_sensors": "Room Occupancy / Presence Sensors (Optional)",
           "floor_area_sqft": "Floor Area (sq ft)",
           "ceiling_height_ft": "Ceiling Height (ft)",
           "envelope_score": "Insulation & Air Sealing (1-10)",
@@ -256,6 +262,8 @@
           "delete_space": "Delete this space (including its emitters and presets)"
         },
         "data_description": {
+          "temp_sensors": "Additional room or emitter temperature sensors in this space. Co-located sensors sharing a Home Assistant Area fuse into one room vote; off mini-splits are automatically down-weighted.",
+          "occupancy_sensors": "Optional room occupancy/presence sensors (e.g. Ecobee SmartSensors, mmWave/PIR) used to weight occupied rooms higher and let proven-empty rooms float.",
           "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House).",
           "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab).",
           "priority": "Higher number wins when spaces sharing an outdoor mini-split unit request conflicting modes (heating vs. cooling).",

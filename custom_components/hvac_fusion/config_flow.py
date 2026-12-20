@@ -11,7 +11,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
+from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import Optional, section
 from homeassistant.helpers import selector
@@ -33,6 +33,7 @@ from .const import (
     CONF_HEAT_PUMP_SAFETY_BAND_F,
     CONF_HYDRONIC_TYPE,
     CONF_NOMINAL_BTU,
+    CONF_OCCUPANCY_SENSORS,
     CONF_OFFSET,
     CONF_OIL_COST_PER_GAL,
     CONF_OIL_RATE_SENSOR,
@@ -50,6 +51,7 @@ from .const import (
     CONF_SPACES,
     CONF_TARIFFS,
     CONF_TEMP_SENSOR,
+    CONF_TEMP_SENSORS,
     CONF_THERMAL_MASS,
     CONF_TYPE,
     CONF_WINDOW_SENSOR,
@@ -226,6 +228,77 @@ def get_available_producer_profiles(
     if _PROFILES_CACHE is None:
         _PROFILES_CACHE = _scan_profiles_sync()
     return _filter_profiles(_PROFILES_CACHE, category)
+
+
+def _extract_sensor_entity_ids(raw_items: Any) -> list[str]:
+    """Extract ordered, deduplicated entity IDs from string or dict sensor pool entries."""
+    items = [raw_items] if isinstance(raw_items, str) else (raw_items or [])
+    result: list[str] = []
+    for item in items:
+        eid = (
+            item.strip()
+            if isinstance(item, str)
+            else str(item.get(CONF_ENTITY_ID) or "").strip()
+            if isinstance(item, dict)
+            else ""
+        )
+        if eid and eid not in result:
+            result.append(eid)
+    return result
+
+
+def _merge_sensor_pool_entries(
+    existing_items: Any,
+    selected_entity_ids: list[str] | str,
+    *,
+    exclude_entity_id: str | None = None,
+) -> list[Any]:
+    """Merge GUI-selected entity IDs while preserving rich dict metadata on retained items.
+
+    If `exclude_entity_id` (e.g. primary `temp_sensor`) already has a rich dict entry
+    carrying Tier-4 metadata beyond bare `entity_id`, retain that dict entry so GUI
+    saves never silently strip calibration or kind overrides on the primary sensor.
+    """
+    existing_seq = (
+        [existing_items] if isinstance(existing_items, str) else (existing_items or [])
+    )
+    selected_seq = (
+        [selected_entity_ids]
+        if isinstance(selected_entity_ids, str)
+        else (selected_entity_ids or [])
+    )
+    excluded = (
+        str(exclude_entity_id).strip()
+        if isinstance(exclude_entity_id, str) and exclude_entity_id.strip()
+        else None
+    )
+
+    existing_by_eid: dict[str, Any] = {}
+    for item in existing_seq:
+        if isinstance(item, dict):
+            eid = str(item.get(CONF_ENTITY_ID) or "").strip()
+            if eid:
+                existing_by_eid[eid] = copy.deepcopy(item)
+        elif isinstance(item, str) and item.strip():
+            existing_by_eid.setdefault(item.strip(), item.strip())
+
+    merged: list[Any] = []
+    seen: set[str] = set()
+    if excluded:
+        primary_existing = existing_by_eid.get(excluded)
+        if isinstance(primary_existing, dict) and any(
+            k != CONF_ENTITY_ID for k in primary_existing
+        ):
+            merged.append(primary_existing)
+            seen.add(excluded)
+
+    for raw_eid in selected_seq:
+        eid = str(raw_eid or "").strip()
+        if not eid or eid in seen or (excluded and eid == excluded):
+            continue
+        seen.add(eid)
+        merged.append(existing_by_eid.get(eid, eid))
+    return merged
 
 
 class HvacFusionConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -1482,6 +1555,19 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     }
                     if user_input.get(CONF_WINDOW_SENSOR):
                         space_entry[CONF_WINDOW_SENSOR] = user_input[CONF_WINDOW_SENSOR]
+                    extra_temps = _merge_sensor_pool_entries(
+                        [],
+                        user_input.get(CONF_TEMP_SENSORS) or [],
+                        exclude_entity_id=temp_sensor,
+                    )
+                    if extra_temps:
+                        space_entry[CONF_TEMP_SENSORS] = extra_temps
+                    occ_sensors = _merge_sensor_pool_entries(
+                        [],
+                        user_input.get(CONF_OCCUPANCY_SENSORS) or [],
+                    )
+                    if occ_sensors:
+                        space_entry[CONF_OCCUPANCY_SENSORS] = occ_sensors
 
                     self._options.setdefault(CONF_SPACES, []).append(space_entry)
                     self._selected_space_id = s_id
@@ -1491,7 +1577,26 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             vol.Optional(CONF_NAME): str,
             vol.Optional(CONF_ID): str,
             vol.Optional(CONF_TEMP_SENSOR): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain=["sensor", "climate"])
+                selector.EntitySelectorConfig(
+                    domain=[Platform.SENSOR, Platform.CLIMATE]
+                )
+            ),
+            vol.Optional(CONF_TEMP_SENSORS, default=[]): selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain=[Platform.SENSOR, Platform.CLIMATE],
+                    multiple=True,
+                )
+            ),
+            vol.Optional(CONF_OCCUPANCY_SENSORS, default=[]): selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain=[
+                        Platform.BINARY_SENSOR,
+                        Platform.LIGHT,
+                        Platform.SWITCH,
+                        Platform.MEDIA_PLAYER,
+                    ],
+                    multiple=True,
+                )
             ),
             vol.Optional(CONF_FLOOR_AREA, default=300.0): selector.NumberSelector(
                 selector.NumberSelectorConfig(
@@ -1713,6 +1818,23 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
 
             space[CONF_NAME] = user_input[CONF_NAME]
             space[CONF_TEMP_SENSOR] = user_input[CONF_TEMP_SENSOR]
+            merged_temps = _merge_sensor_pool_entries(
+                space.get(CONF_TEMP_SENSORS),
+                user_input.get(CONF_TEMP_SENSORS) or [],
+                exclude_entity_id=space[CONF_TEMP_SENSOR],
+            )
+            if merged_temps:
+                space[CONF_TEMP_SENSORS] = merged_temps
+            else:
+                space.pop(CONF_TEMP_SENSORS, None)
+            merged_occ = _merge_sensor_pool_entries(
+                space.get(CONF_OCCUPANCY_SENSORS),
+                user_input.get(CONF_OCCUPANCY_SENSORS) or [],
+            )
+            if merged_occ:
+                space[CONF_OCCUPANCY_SENSORS] = merged_occ
+            else:
+                space.pop(CONF_OCCUPANCY_SENSORS, None)
             if user_input.get(CONF_WINDOW_SENSOR):
                 space[CONF_WINDOW_SENSOR] = user_input[CONF_WINDOW_SENSOR]
             else:
@@ -1741,7 +1863,40 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 vol.Required(
                     CONF_TEMP_SENSOR, default=space.get(CONF_TEMP_SENSOR, "")
                 ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor", "climate"])
+                    selector.EntitySelectorConfig(
+                        domain=[Platform.SENSOR, Platform.CLIMATE]
+                    )
+                ),
+                vol.Optional(
+                    CONF_TEMP_SENSORS,
+                    default=[
+                        eid
+                        for eid in _extract_sensor_entity_ids(
+                            space.get(CONF_TEMP_SENSORS)
+                        )
+                        if eid != space.get(CONF_TEMP_SENSOR)
+                    ],
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(
+                        domain=[Platform.SENSOR, Platform.CLIMATE],
+                        multiple=True,
+                    )
+                ),
+                vol.Optional(
+                    CONF_OCCUPANCY_SENSORS,
+                    default=_extract_sensor_entity_ids(
+                        space.get(CONF_OCCUPANCY_SENSORS)
+                    ),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(
+                        domain=[
+                            Platform.BINARY_SENSOR,
+                            Platform.LIGHT,
+                            Platform.SWITCH,
+                            Platform.MEDIA_PLAYER,
+                        ],
+                        multiple=True,
+                    )
                 ),
                 vol.Optional(
                     CONF_FLOOR_AREA, default=space.get(CONF_FLOOR_AREA, 300.0)

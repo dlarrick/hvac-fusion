@@ -31,11 +31,12 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util import dt as dt_util
-
 from hvac_crossover import (
+    ComfortRange,
     Diagnostics,
     HvacAction,
     RecoveryMode,
+    SpaceCondition,
     SpaceDirective,
     SystemPhase,
 )
@@ -52,6 +53,7 @@ from .const import (
     DOMAIN,
     PRESET_MANUAL,
 )
+from .sensor_synthesis import SpaceTempSynthesis
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -488,6 +490,13 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
 
     @property
     def native_current_temperature(self) -> float | None:
+        raw_synthesis = (
+            self._manager.get_space_temp_synthesis(self._space_conf)
+            if self._manager and hasattr(self._manager, "get_space_temp_synthesis")
+            else None
+        )
+        if isinstance(raw_synthesis, SpaceTempSynthesis):
+            return raw_synthesis.comfort_temp
         return self._manager.get_space_current_temp(self._space_conf)
 
     @property
@@ -565,18 +574,39 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             for e_id in self._active_delivery_units
             if e_id in getattr(self._manager, "_overshoot_standby", set())
         ]
+        raw_synthesis = (
+            self._manager.get_space_temp_synthesis(self._space_conf)
+            if self._manager and hasattr(self._manager, "get_space_temp_synthesis")
+            else None
+        )
+        synthesis = (
+            raw_synthesis if isinstance(raw_synthesis, SpaceTempSynthesis) else None
+        )
         in_recovery = False
         if (
             self._manager
             and hasattr(self._manager, "coordinator")
             and self._manager.coordinator
         ):
-            curr_temp = self._manager.get_space_current_temp(self._space_conf)
-            heat_to, _ = self.get_comfort_bounds()
+            curr_temp = (
+                synthesis.comfort_temp
+                if synthesis is not None
+                else self._manager.get_space_current_temp(self._space_conf)
+            )
+            heat_to, cool_to = self.get_comfort_bounds()
             if isinstance(curr_temp, (int, float)) and isinstance(
                 heat_to, (int, float)
             ):
-                deficit = heat_to - curr_temp
+                cond = SpaceCondition(
+                    current_temp=float(curr_temp),
+                    comfort=ComfortRange(heat_to=float(heat_to), cool_to=cool_to),
+                    temp_confidence_range=(
+                        synthesis.temp_confidence_range
+                        if synthesis is not None and synthesis.is_degraded
+                        else None
+                    ),
+                )
+                deficit = cond.verified_heat_deficit()
                 config = getattr(self._manager.coordinator, "config", None)
                 thresh = getattr(config, "recovery_delta_threshold_f", 3.0)
                 if isinstance(thresh, (int, float)):
@@ -622,6 +652,20 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             "active_producers": self._active_producers,
             "economic_crossover_temp": space_xover,
             "hp_load_fraction": space_hp_load_fraction,
+            "physical_temperature": (
+                synthesis.physical_temp if synthesis is not None else None
+            ),
+            "temp_uncertainty_f": (
+                synthesis.temp_uncertainty_f if synthesis is not None else None
+            ),
+            "temp_confidence_range": (
+                list(synthesis.temp_confidence_range)
+                if synthesis is not None and synthesis.temp_confidence_range is not None
+                else None
+            ),
+            "temp_sensor_degraded": (
+                synthesis.is_degraded if synthesis is not None else False
+            ),
             "window_open": window_open,
             "phase": phase,
             "in_recovery": in_recovery,

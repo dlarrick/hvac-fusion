@@ -1,7 +1,7 @@
 """Constants for the HVAC Fusion integration."""
 
 from datetime import timedelta
-from enum import Enum
+from enum import Enum, StrEnum
 
 DOMAIN = "hvac_fusion"
 
@@ -32,13 +32,30 @@ class EmitterConfigType(str, Enum):
     FURNACE = "furnace"
 
 
-class OutdoorTempSource(str, Enum):
+class OutdoorTempSource(StrEnum):
     """Provenance of the currently resolved outdoor temperature reading."""
 
     PRIMARY = "primary"
     FALLBACK = "fallback"
     CACHED = "cached"
     UNAVAILABLE = "unavailable"
+
+
+class TempSensorKind(StrEnum):
+    """Physical mounting / airflow archetype for a space temperature sensor."""
+
+    AMBIENT = "ambient"
+    WALL_BOX = "wall_box"
+    EMITTER_ONBOARD = "emitter_onboard"
+
+
+class OccupancySensorKind(StrEnum):
+    """Archetype governing ramp-up, vacancy dwell, and vacancy-proof ability."""
+
+    OCCUPANCY = "occupancy"
+    PRESENCE = "presence"
+    MOTION = "motion"
+    SUPPLEMENTAL = "supplemental"
 
 
 CONF_OUTDOOR_TEMPERATURE_ENTITY = "outdoor_temperature_entity"
@@ -49,6 +66,28 @@ OUTDOOR_TEMP_STALE_AFTER = timedelta(hours=2)
 OUTDOOR_TEMP_READING_TTL = timedelta(minutes=90)
 OUTDOOR_TEMP_REPAIR_THRESHOLD = timedelta(minutes=30)
 OUTDOOR_TEMP_UNAVAILABLE_ISSUE_ID = "outdoor_temp_unavailable"
+
+# Space temperature synthesis timing & uncertainty constants
+SENSOR_STALE_AFTER = timedelta(minutes=45)
+SENSOR_MAX_STALE_AGE = timedelta(hours=6)
+EMITTER_ON_PURGE_DURATION = timedelta(minutes=1)
+EMITTER_OFF_COAST_DURATION = timedelta(minutes=10)
+OCCUPANCY_RAMP_UP_OCCUPANCY = timedelta(minutes=0)
+OCCUPANCY_RAMP_UP_PRESENCE = timedelta(minutes=1)
+OCCUPANCY_RAMP_UP_MOTION = timedelta(minutes=3)
+OCCUPANCY_GRACE_OFF_DURATION = timedelta(minutes=5)
+OCCUPANCY_DECAY_DURATION = timedelta(minutes=10)
+OCCUPANCY_RAMP_DOWN_OCCUPANCY = timedelta(minutes=25)
+OCCUPANCY_RAMP_DOWN_PRESENCE = timedelta(minutes=20)
+OCCUPANCY_RAMP_DOWN_MOTION = timedelta(minutes=25)
+OCCUPANCY_SUPPLEMENTAL_CAP = 70.0
+OCCUPANCY_CONTRADICTION_THRESHOLD = 50.0
+ROOM_SPATIAL_SIGMA_FLOOR_F = 1.0
+EMITTER_OFF_OUTDOOR_COUPLING_K = 0.14
+EMITTER_OFF_MAX_BIAS_F = 10.0
+EMITTER_OFF_UNKNOWN_OUTDOOR_BIAS_F = 5.0
+OUTLIER_MEDIAN_DEVIATION_F = 4.0
+SYNTHESIS_DEGRADED_UNCERTAINTY_F = 2.5
 CONF_TARIFFS = "tariffs"
 CONF_GAS_COST_PER_THERM = "gas_cost_per_therm"
 CONF_PROPANE_COST_PER_GAL = "propane_cost_per_gal"
@@ -84,6 +123,12 @@ DEFAULT_RAPID_RECOVERY_DURATION_MINUTES = 90
 CONF_PRODUCERS = "producers"
 CONF_SPACES = "spaces"
 CONF_TEMP_SENSOR = "temp_sensor"
+CONF_TEMP_SENSORS = "temp_sensors"
+CONF_OCCUPANCY_SENSORS = "occupancy_sensors"
+CONF_SENSOR_KIND = "kind"
+CONF_SENSOR_OFFSET_F = "offset_f"
+CONF_ROOM_ID = "room_id"
+CONF_BASE_WEIGHT = "base_weight"
 CONF_WINDOW_SENSOR = "window_sensor"
 CONF_EMITTERS = "emitters"
 CONF_PRODUCER = "producer"
