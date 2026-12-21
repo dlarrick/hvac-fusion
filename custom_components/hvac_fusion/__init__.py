@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -4040,19 +4041,26 @@ async def async_setup_entry(
         )
     )
 
+    unsub_started: Callable[[], None] | None = None
+
     async def _on_started(_event: Any) -> None:
+        nonlocal unsub_started
+        unsub_started = None
         await manager.async_evaluate()
 
     if hass.is_running:
         await manager.async_evaluate()
     else:
-        unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _on_started)
+        unsub_started = hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STARTED, _on_started
+        )
 
         def _cleanup_started_listener() -> None:
-            try:
-                unsub()
-            except (ValueError, KeyError):
-                pass
+            nonlocal unsub_started
+            if unsub_started is not None:
+                cb = unsub_started
+                unsub_started = None
+                cb()
 
         entry.async_on_unload(_cleanup_started_listener)
 

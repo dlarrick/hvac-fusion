@@ -175,7 +175,15 @@ class RoomTempSynthesis:
             "comfort_weight_share": round(self.comfort_weight_share, 3),
             "physical_weight_share": round(self.physical_weight_share, 3),
             "degraded": self.degraded,
-            "sensors": [s.to_dict() for s in self.sensors],
+            "sensors": [
+                {
+                    **s.to_dict(),
+                    "space_weight_share": round(
+                        self.comfort_weight_share * s.room_weight_share, 3
+                    ),
+                }
+                for s in self.sensors
+            ],
         }
 
 
@@ -215,6 +223,56 @@ class SpaceTempSynthesis:
             "is_degraded": self.is_degraded,
             "rooms": {rid: r.to_dict() for rid, r in self.rooms.items()},
         }
+
+    def to_ui_contributions(self) -> list[dict[str, Any]]:
+        """Return grouped-by-room sensor contribution rows for dashboard display."""
+        rooms_sorted = sorted(
+            self.rooms.values(),
+            key=lambda r: (-r.comfort_weight_share, r.room_name.lower()),
+        )
+        result: list[dict[str, Any]] = []
+        for room in rooms_sorted:
+            sensors_sorted = sorted(
+                room.sensors,
+                key=lambda s: (-s.room_weight_share, s.entity_id),
+            )
+            result.append(
+                {
+                    "room_id": room.room_id,
+                    "room_name": room.room_name,
+                    "temp_f": round(room.temp_f, 1),
+                    "confidence_range": [
+                        round(room.confidence_range[0], 1),
+                        round(room.confidence_range[1], 1),
+                    ],
+                    "weight_pct": round(room.comfort_weight_share * 100.0, 1),
+                    "occupied_certainty": round(room.occupied_certainty, 0),
+                    "unoccupied_certainty": round(room.unoccupied_certainty, 0),
+                    "contradiction": room.contradiction,
+                    "degraded": room.degraded,
+                    "sensors": [
+                        {
+                            "entity_id": s.entity_id,
+                            "kind": s.kind.value,
+                            "temp_f": round(s.calibrated_temp_f, 1),
+                            "sigma_f": round(s.sigma_f, 1),
+                            "confidence_range": [
+                                round(s.confidence_range[0], 1),
+                                round(s.confidence_range[1], 1),
+                            ],
+                            "weight_pct": round(
+                                room.comfort_weight_share * s.room_weight_share * 100.0,
+                                1,
+                            ),
+                            "room_weight_pct": round(s.room_weight_share * 100.0, 1),
+                            "stale_extra_sigma_f": round(s.stale_extra_sigma_f, 1),
+                            "outlier_flagged": s.outlier_flagged,
+                        }
+                        for s in sensors_sorted
+                    ],
+                }
+            )
+        return result
 
 
 def _as_utc(dt: datetime) -> datetime:

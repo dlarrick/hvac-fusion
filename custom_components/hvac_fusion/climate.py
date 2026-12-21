@@ -152,6 +152,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
     _attr_should_poll = False
     _attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_target_temperature_step = 1.0
+    _unrecorded_attributes = frozenset({"temp_sensor_contributions"})
 
     def __init__(self, manager: Any, space_conf: dict[str, Any]) -> None:
         self._manager = manager
@@ -210,6 +211,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         self._rapid_recovery_end_time: datetime | None = None
         self._rapid_recovery_until_satisfied: bool = True
         self._supplemental_active: bool = False
+        self._in_recovery: bool | None = None
 
         self._active_delivery_units: list[str] = []
         self._active_producer: str | None = None
@@ -583,7 +585,9 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             raw_synthesis if isinstance(raw_synthesis, SpaceTempSynthesis) else None
         )
         in_recovery = False
-        if (
+        if self._in_recovery is not None:
+            in_recovery = self._in_recovery
+        elif (
             self._manager
             and hasattr(self._manager, "coordinator")
             and self._manager.coordinator
@@ -665,6 +669,9 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             ),
             "temp_sensor_degraded": (
                 synthesis.is_degraded if synthesis is not None else False
+            ),
+            "temp_sensor_contributions": (
+                synthesis.to_ui_contributions() if synthesis is not None else []
             ),
             "window_open": window_open,
             "phase": phase,
@@ -833,7 +840,8 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         self._supplemental_active = bool(
             getattr(directive, "supplemental_active", False)
         )
-        self._plan_explanation = directive.explanation
+        self._in_recovery = bool(getattr(directive, "in_recovery", False))
+        self._plan_explanation = directive.explanation or None
 
     async def async_register_preset(
         self, preset_name: str, schedule_entity: str

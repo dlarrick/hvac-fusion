@@ -639,11 +639,14 @@ const DEFAULT_STATUS_DIAGNOSTICS = [
   "active_producer",
   "rapid_recovery",
   "economic_crossover_temp",
+  "temp_confidence_range",
+  "temp_sensor_contributions",
   "explanation",
   "window_open"
 ];
 const DEFAULT_SYSTEM_DIAGNOSTICS = [
   "system_phase",
+  "outdoor_temp_source",
   "dispatch_overhead_reason",
   "control_enabled",
   "heat_pump",
@@ -3361,6 +3364,42 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
                   <label class="checkbox-item">
                     <input
                       type="checkbox"
+                      ?checked=${selectedAttrs.includes("temp_confidence_range")}
+                      @change=${(e2) => this._toggleDiagnosticAttribute(
+      "temp_confidence_range",
+      e2.target.checked
+    )}
+                    />
+                    <span>Temperature Confidence Range (Uncertainty bounds & degraded alert)</span>
+                  </label>
+
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
+                      ?checked=${selectedAttrs.includes("physical_temperature")}
+                      @change=${(e2) => this._toggleDiagnosticAttribute(
+      "physical_temperature",
+      e2.target.checked
+    )}
+                    />
+                    <span>Space Average Temperature (Average across rooms without occupancy weighting)</span>
+                  </label>
+
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
+                      ?checked=${selectedAttrs.includes("temp_sensor_contributions")}
+                      @change=${(e2) => this._toggleDiagnosticAttribute(
+      "temp_sensor_contributions",
+      e2.target.checked
+    )}
+                    />
+                    <span>Temperature Sensor Contributions (Grouped-by-room sensor weights)</span>
+                  </label>
+
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
                       ?checked=${selectedAttrs.includes("explanation")}
                       @change=${(e2) => this._toggleDiagnosticAttribute(
       "explanation",
@@ -3954,6 +3993,7 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
                         <div class="diag-pills">
                           ${this.renderDiagnosticAttributes((stateObj == null ? void 0 : stateObj.attributes) || {})}
                         </div>
+                        ${this.renderSensorContributions((stateObj == null ? void 0 : stateObj.attributes) || {})}
                       </div>
                     ` : ""}
               </div>
@@ -3967,8 +4007,8 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
   }
   renderDiagnosticAttributes(attrs) {
     const pills = [];
-    const pill = (label, value, color) => b`
-      <div class="diag-pill" title="${label}: ${value}">
+    const pill = (label, value, color, tooltip) => b`
+      <div class="diag-pill" title="${tooltip || `${label}: ${value}`}">
         <span class="diag-label">${label}:</span>
         <span class="diag-value" style="${color ? `color: ${color};` : ""}">${value}</span>
       </div>
@@ -4001,6 +4041,35 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
       const label = typeof xover === "number" && !Number.isNaN(xover) ? `${xover.toFixed(1)} °F` : "N/A";
       pills.push(pill("Economic Crossover", label));
     }
+    if (this.shouldShowAttribute("temp_confidence_range")) {
+      const range = attrs.temp_confidence_range;
+      const isDegraded = Boolean(attrs.temp_sensor_degraded);
+      if (Array.isArray(range) && range.length === 2 && typeof range[0] === "number" && typeof range[1] === "number") {
+        const rangeStr = `${range[0].toFixed(1)}–${range[1].toFixed(1)} °F${isDegraded ? " ⚠️ Degraded" : ""}`;
+        const unc = typeof attrs.temp_uncertainty_f === "number" ? ` (max uncertainty ±${attrs.temp_uncertainty_f.toFixed(1)} °F)` : "";
+        pills.push(
+          pill(
+            "Temp Range",
+            rangeStr,
+            isDegraded ? "#fbbf24" : void 0,
+            `Estimated confidence interval for the space temperature${unc}${isDegraded ? " — degraded sensor reliability" : ""}`
+          )
+        );
+      }
+    }
+    if (this.shouldShowAttribute("physical_temperature")) {
+      const phys = attrs.physical_temperature;
+      if (typeof phys === "number" && !Number.isNaN(phys)) {
+        pills.push(
+          pill(
+            "Space Average",
+            `${phys.toFixed(1)} °F`,
+            void 0,
+            "Average room temperature across the space, without occupancy weighting (used for thermal-mass & cost tracking)"
+          )
+        );
+      }
+    }
     if (this.shouldShowAttribute("window_open")) {
       const isOpen = Boolean(attrs.window_open);
       pills.push(
@@ -4026,6 +4095,108 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
       pills.push(pill("Recovery State", Boolean(attrs.in_recovery) ? "In Recovery" : "Normal"));
     }
     return pills;
+  }
+  getSensorDisplayName(entityId) {
+    var _a2, _b, _c;
+    const st = (_b = (_a2 = this.hass) == null ? void 0 : _a2.states) == null ? void 0 : _b[entityId];
+    return String(((_c = st == null ? void 0 : st.attributes) == null ? void 0 : _c.friendly_name) || entityId);
+  }
+  formatSensorUncertainty(s2, roomDegraded) {
+    if (roomDegraded || Array.isArray(s2.confidence_range) && s2.confidence_range.length === 2 && Math.abs(s2.temp_f - s2.confidence_range[0] - (s2.confidence_range[1] - s2.temp_f)) > 0.3) {
+      return `[${s2.confidence_range[0].toFixed(1)}–${s2.confidence_range[1].toFixed(1)}°]`;
+    }
+    return `±${s2.sigma_f.toFixed(1)}°`;
+  }
+  renderRoomOccupancyBadge(room) {
+    const occ = Number(room.occupied_certainty || 0);
+    const unocc = Number(room.unoccupied_certainty || 0);
+    if (room.contradiction) {
+      return b`<span
+        class="occ-badge mixed"
+        title="Conflicting occupancy signals (Occupied ${occ}% / Empty ${unocc}%)"
+        >Mixed</span
+      >`;
+    }
+    if (occ >= 50) {
+      return b`<span class="occ-badge occ" title="Occupied certainty ${occ}%">Occ</span>`;
+    }
+    if (unocc >= 50) {
+      return b`<span
+        class="occ-badge empty"
+        title="Unoccupied certainty ${unocc}% (allowed to float)"
+        >Empty</span
+      >`;
+    }
+    if (occ > 0 || unocc > 0) {
+      return b`<span
+        class="occ-badge neutral"
+        title="Transitioning (Occupied ${occ}% / Empty ${unocc}%)"
+        >~</span
+      >`;
+    }
+    return b`<span class="occ-badge neutral" title="No occupancy sensor in this room">—</span>`;
+  }
+  renderSensorContributions(attrs) {
+    if (!this.shouldShowAttribute("temp_sensor_contributions")) {
+      return "";
+    }
+    const rooms = Array.isArray(attrs.temp_sensor_contributions) ? attrs.temp_sensor_contributions : [];
+    if (rooms.length === 0) {
+      return "";
+    }
+    return b`
+      <div class="sensor-contrib-section">
+        <div class="sensor-contrib-header">
+          <span>Temperature Sensors</span>
+          <span>Weight</span>
+        </div>
+        ${rooms.map((room) => {
+      const sensors = Array.isArray(room.sensors) ? room.sensors : [];
+      const singleSensor = sensors.length === 1 ? sensors[0] : null;
+      const pct = Math.max(0, Math.min(100, Number(room.weight_pct || 0)));
+      const roomRange = Array.isArray(room.confidence_range) && room.confidence_range.length === 2 ? `${room.confidence_range[0].toFixed(1)}–${room.confidence_range[1].toFixed(1)} °F` : "";
+      const singleTooltip = singleSensor ? `${this.getSensorDisplayName(singleSensor.entity_id)} (${singleSensor.entity_id}) · Range ${singleSensor.confidence_range[0].toFixed(1)}–${singleSensor.confidence_range[1].toFixed(1)} °F${singleSensor.outlier_flagged ? " · Outlier down-weighted" : ""}${singleSensor.stale_extra_sigma_f && singleSensor.stale_extra_sigma_f > 0 ? ` · Stale (+${singleSensor.stale_extra_sigma_f.toFixed(1)}°)` : ""}` : `${room.room_name} · Range ${roomRange}`;
+      return b`
+            <div class="sensor-room-group">
+              <div class="sensor-room-row" title="${singleTooltip}">
+                <div class="sensor-room-name">
+                  <span class="sensor-name-truncate">${room.room_name}</span>
+                  ${this.renderRoomOccupancyBadge(room)}
+                </div>
+                <span class="sensor-temp">${Number(room.temp_f).toFixed(1)} °F</span>
+                <span class="sensor-sigma ${room.degraded ? "degraded" : ""}">
+                  ${singleSensor ? this.formatSensorUncertainty(singleSensor, room.degraded) : room.degraded ? `[${roomRange.replace(" °F", "°")}] ⚠️` : ""}
+                </span>
+                <div class="weight-bar-track">
+                  <div
+                    class="weight-bar-fill ${room.degraded ? "degraded" : ""}"
+                    style="width: ${pct}%;"
+                  ></div>
+                </div>
+                <span class="weight-pct">${Math.round(pct)}%</span>
+              </div>
+
+              ${!singleSensor ? sensors.map((s2) => {
+        const sName = this.getSensorDisplayName(s2.entity_id);
+        const sTip = `${sName} (${s2.entity_id}) · ${s2.kind} · Range ${s2.confidence_range[0].toFixed(1)}–${s2.confidence_range[1].toFixed(1)} °F · ${s2.room_weight_pct.toFixed(0)}% of room (${s2.weight_pct.toFixed(0)}% of space)${s2.outlier_flagged ? " · Outlier" : ""}`;
+        return b`
+                      <div class="sensor-subrow" title="${sTip}">
+                        <span class="sensor-subrow-name">
+                          ${sName}${s2.outlier_flagged ? b`<span class="sensor-flag">outlier</span>` : ""}
+                        </span>
+                        <span>${Number(s2.temp_f).toFixed(1)} °F</span>
+                        <span class="sensor-sigma ${room.degraded ? "degraded" : ""}">
+                          ${this.formatSensorUncertainty(s2, room.degraded)}
+                        </span>
+                        <span class="weight-pct">${Math.round(Number(s2.weight_pct || 0))}%</span>
+                      </div>
+                    `;
+      }) : ""}
+            </div>
+          `;
+    })}
+      </div>
+    `;
   }
 };
 _HvacFusionStatusCard.styles = i$3`
@@ -4456,6 +4627,161 @@ _HvacFusionStatusCard.styles = i$3`
       color: var(--primary-text-color, #f1f5f9);
       word-break: break-word;
     }
+
+    /* Grouped-by-room temperature sensor contributions */
+    .sensor-contrib-section {
+      margin-top: 2px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sensor-contrib-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--secondary-text-color, #94a3b8);
+      padding-bottom: 4px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .sensor-room-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .sensor-room-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto minmax(44px, 72px) 38px;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.76rem;
+    }
+
+    .sensor-room-name {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-weight: 600;
+      color: var(--primary-text-color, #f1f5f9);
+    }
+
+    .sensor-name-truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .occ-badge {
+      font-size: 0.65rem;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      line-height: 1.3;
+    }
+
+    .occ-badge.occ {
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .occ-badge.empty {
+      background: rgba(148, 163, 184, 0.12);
+      color: #94a3b8;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+
+    .occ-badge.mixed {
+      background: rgba(251, 191, 36, 0.16);
+      color: #fcd34d;
+      border: 1px solid rgba(251, 191, 36, 0.35);
+    }
+
+    .occ-badge.neutral {
+      background: rgba(255, 255, 255, 0.05);
+      color: #94a3b8;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .sensor-temp {
+      font-weight: 600;
+      color: var(--primary-text-color, #f1f5f9);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sensor-sigma {
+      font-size: 0.7rem;
+      color: var(--secondary-text-color, #94a3b8);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sensor-sigma.degraded {
+      color: #fbbf24;
+      font-weight: 600;
+    }
+
+    .weight-bar-track {
+      height: 6px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .weight-bar-fill {
+      height: 100%;
+      border-radius: 3px;
+      background: linear-gradient(90deg, #38bdf8, #818cf8);
+    }
+
+    .weight-bar-fill.degraded {
+      background: linear-gradient(90deg, #f59e0b, #fbbf24);
+    }
+
+    .weight-pct {
+      text-align: right;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--primary-text-color, #e2e8f0);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .sensor-subrow {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto 38px;
+      align-items: center;
+      gap: 8px;
+      padding-left: 12px;
+      font-size: 0.71rem;
+      color: var(--secondary-text-color, #94a3b8);
+    }
+
+    .sensor-subrow-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sensor-flag {
+      font-size: 0.65rem;
+      color: #fbbf24;
+      font-weight: 600;
+      margin-left: 4px;
+    }
   `;
 let HvacFusionStatusCard = _HvacFusionStatusCard;
 __decorateClass$2([
@@ -4516,6 +4842,7 @@ var __decorateClass$1 = (decorators, target, key, kind) => {
 };
 const AVAILABLE_SYSTEM_DIAGNOSTICS = [
   { key: "system_phase", label: "System Phase" },
+  { key: "outdoor_temp_source", label: "Outdoor Temperature Sensor & Source" },
   { key: "dispatch_overhead_reason", label: "Dispatch Overhead / Sub-optimal Reason" },
   { key: "break_even_cop", label: "Break-Even COP" },
   { key: "control_enabled", label: "Control Mode (Autonomous / Dry Run)" },
@@ -4957,9 +5284,10 @@ let HvacFusionSystemCard = class extends i {
     `;
   }
   renderDiagnosticPills(xoverAttrs, rateAttrs, savingsAttrs) {
+    var _a2, _b, _c, _d;
     const pills = [];
-    const pill = (label, value, color) => b`
-      <div class="diag-pill" title="${label}: ${value}">
+    const pill = (label, value, color, tooltip) => b`
+      <div class="diag-pill" title="${tooltip || `${label}: ${value}`}">
         <span class="diag-label">${label}:</span>
         <span class="diag-value" style="${color ? `color: ${color};` : ""}">${value}</span>
       </div>
@@ -4968,6 +5296,28 @@ let HvacFusionSystemCard = class extends i {
       const rawPhase = xoverAttrs.system_phase || "unknown";
       const label = String(rawPhase).replace(/_/g, " ").replace(/\b\w/g, (c2) => c2.toUpperCase());
       pills.push(pill("System Phase", label));
+    }
+    if (this.shouldShowAttribute("outdoor_temp_source")) {
+      const rawSrc = String(xoverAttrs.outdoor_temp_source || "").toLowerCase();
+      const entityId = xoverAttrs.outdoor_temp_entity ? String(xoverAttrs.outdoor_temp_entity) : "";
+      const ageMins = this.parseFiniteNumber(xoverAttrs.outdoor_temp_age_minutes);
+      const entityName = entityId ? String(((_d = (_c = (_b = (_a2 = this.hass) == null ? void 0 : _a2.states) == null ? void 0 : _b[entityId]) == null ? void 0 : _c.attributes) == null ? void 0 : _d.friendly_name) || entityId) : "";
+      if (rawSrc === "unavailable" || !entityId && xoverAttrs.outdoor_temp === null) {
+        pills.push(
+          pill(
+            "Outdoor Sensor",
+            "Unavailable",
+            "#f87171",
+            "All configured outdoor temperature sources are unavailable"
+          )
+        );
+      } else if (rawSrc) {
+        const srcLabel = rawSrc === "primary" ? "Primary" : rawSrc === "fallback" ? "Fallback" : rawSrc === "cached" ? ageMins !== null ? `Cached, ${Math.round(ageMins)}m` : "Cached" : rawSrc;
+        const displayVal = entityName ? `${entityName} (${srcLabel})` : srcLabel;
+        const color = rawSrc === "primary" ? void 0 : "#fbbf24";
+        const tip = entityId ? `Active outdoor temperature entity: ${entityId} (${srcLabel})` : `Outdoor temperature source: ${srcLabel}`;
+        pills.push(pill("Outdoor Sensor", displayVal, color, tip));
+      }
     }
     if (this.shouldShowAttribute("dispatch_overhead_reason")) {
       const reason = rateAttrs.dispatch_overhead_reason;
@@ -5007,7 +5357,7 @@ let HvacFusionSystemCard = class extends i {
     return pills;
   }
   render() {
-    var _a2;
+    var _a2, _b, _c, _d, _e;
     if (!((_a2 = this.config) == null ? void 0 : _a2.entity) || !this.hass) {
       return b`
         <ha-card>
@@ -5029,6 +5379,33 @@ let HvacFusionSystemCard = class extends i {
     const xoverText = xoverTemp !== null ? `${xoverTemp.toFixed(1)} °F` : "N/A";
     const copStarVal = this.parseFiniteNumber(xoverAttrs.break_even_cop);
     const copStar = copStarVal !== null ? ` (COP* ${copStarVal.toFixed(2)})` : "";
+    const outdoorTempVal = this.parseFiniteNumber(xoverAttrs.outdoor_temp);
+    const outdoorSrc = String(xoverAttrs.outdoor_temp_source || "").toLowerCase();
+    const outdoorEntity = xoverAttrs.outdoor_temp_entity ? String(xoverAttrs.outdoor_temp_entity) : "";
+    const outdoorAge = this.parseFiniteNumber(xoverAttrs.outdoor_temp_age_minutes);
+    const showOutdoorPill = outdoorTempVal !== null || outdoorSrc === "unavailable";
+    let outdoorBadgeClass = "badge-outdoor";
+    let outdoorBadgeText = "";
+    let outdoorTooltip = "";
+    if (outdoorTempVal !== null) {
+      const tempStr = `${outdoorTempVal.toFixed(1)} °F`;
+      if (outdoorSrc === "fallback") {
+        outdoorBadgeClass = "badge-outdoor-warn";
+        outdoorBadgeText = `⚠️ Outside: ${tempStr} (Fallback)`;
+      } else if (outdoorSrc === "cached") {
+        outdoorBadgeClass = "badge-outdoor-warn";
+        outdoorBadgeText = `⚠️ Outside: ${tempStr} (Cached)`;
+      } else {
+        outdoorBadgeText = `🌡️ Outside: ${tempStr}`;
+      }
+      const entityLabel = outdoorEntity ? String(((_e = (_d = (_c = (_b = this.hass) == null ? void 0 : _b.states) == null ? void 0 : _c[outdoorEntity]) == null ? void 0 : _d.attributes) == null ? void 0 : _e.friendly_name) || outdoorEntity) : "";
+      const agePart = outdoorAge !== null && outdoorSrc === "cached" ? ` · ${Math.round(outdoorAge)}m old` : "";
+      outdoorTooltip = entityLabel ? `Outdoor Temperature: ${tempStr} via ${entityLabel} (${outdoorSrc || "primary"}${agePart})` : `Outdoor Temperature: ${tempStr}`;
+    } else if (outdoorSrc === "unavailable") {
+      outdoorBadgeClass = "badge-outdoor-error";
+      outdoorBadgeText = "⚠️ Outside: Unavailable";
+      outdoorTooltip = "All configured outdoor temperature sources are unavailable (fail-safe mode)";
+    }
     const rateState = this.getCostRateState();
     const rateAttrs = (rateState == null ? void 0 : rateState.attributes) || {};
     const savingsState = this.getSavingsState();
@@ -5082,6 +5459,11 @@ let HvacFusionSystemCard = class extends i {
           </div>
 
           <div class="header-pills">
+            ${showOutdoorPill ? b`
+                  <span class="status-badge ${outdoorBadgeClass}" title="${outdoorTooltip}">
+                    ${outdoorBadgeText}
+                  </span>
+                ` : ""}
             <span class="status-badge badge-xover" title="Economic Crossover Temperature & Break-Even COP">
               ⚖️ Crossover: ${xoverText}${copStar}
             </span>
@@ -5254,6 +5636,24 @@ HvacFusionSystemCard.styles = i$3`
       background: rgba(255, 255, 255, 0.06);
       color: var(--primary-text-color, #e2e8f0);
       border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .badge-outdoor {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--primary-text-color, #e2e8f0);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .badge-outdoor-warn {
+      background: rgba(251, 191, 36, 0.14);
+      color: #fbbf24;
+      border: 1px solid rgba(251, 191, 36, 0.35);
+    }
+
+    .badge-outdoor-error {
+      background: rgba(248, 113, 113, 0.14);
+      color: #f87171;
+      border: 1px solid rgba(248, 113, 113, 0.38);
     }
 
     /* Section Containers */

@@ -772,12 +772,26 @@ async def test_ha_area_grouping_occupancy_weighting_and_mass_ema_isolation(
     assert attrs["physical_temperature"] == pytest.approx(68.0, abs=0.05)
     assert attrs["temp_sensor_degraded"] is False
     assert attrs["temp_confidence_range"] is not None
+    assert "temp_sensor_contributions" in HvacFusionSpaceClimate._unrecorded_attributes
+    contribs = attrs["temp_sensor_contributions"]
+    assert len(contribs) == 2
+    # Sorted descending by room weight: occupied Study first, empty Living Room second
+    assert contribs[0]["room_id"] == study_area.id
+    assert contribs[0]["weight_pct"] > 90.0
+    assert len(contribs[0]["sensors"]) == 2
+    assert sum(
+        s["weight_pct"] for r in contribs for s in r["sensors"]
+    ) == pytest.approx(100.0, abs=0.3)
 
     # Diagnostics exposes outdoor provenance and per-room synthesis breakdown
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["runtime"]["outdoor_temperature"]["source"] == "primary"
     assert "first_floor" in diag["space_temperature_synthesis"]
-    assert len(diag["space_temperature_synthesis"]["first_floor"]["rooms"]) == 2
+    diag_rooms = diag["space_temperature_synthesis"]["first_floor"]["rooms"]
+    assert len(diag_rooms) == 2
+    assert sum(
+        s["space_weight_share"] for r in diag_rooms.values() for s in r["sensors"]
+    ) == pytest.approx(1.0, abs=0.01)
 
 
 @pytest.mark.asyncio

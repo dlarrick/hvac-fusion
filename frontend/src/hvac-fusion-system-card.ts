@@ -260,6 +260,24 @@ export class HvacFusionSystemCard extends LitElement {
       border: 1px solid rgba(255, 255, 255, 0.12);
     }
 
+    .badge-outdoor {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--primary-text-color, #e2e8f0);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .badge-outdoor-warn {
+      background: rgba(251, 191, 36, 0.14);
+      color: #fbbf24;
+      border: 1px solid rgba(251, 191, 36, 0.35);
+    }
+
+    .badge-outdoor-error {
+      background: rgba(248, 113, 113, 0.14);
+      color: #f87171;
+      border: 1px solid rgba(248, 113, 113, 0.38);
+    }
+
     /* Section Containers */
     .section-box {
       background: rgba(255, 255, 255, 0.03);
@@ -576,8 +594,8 @@ export class HvacFusionSystemCard extends LitElement {
 
   private renderDiagnosticPills(xoverAttrs: Record<string, any>, rateAttrs: Record<string, any>, savingsAttrs: Record<string, any>) {
     const pills = [];
-    const pill = (label: string, value: string, color?: string) => html`
-      <div class="diag-pill" title="${label}: ${value}">
+    const pill = (label: string, value: string, color?: string, tooltip?: string) => html`
+      <div class="diag-pill" title="${tooltip || `${label}: ${value}`}">
         <span class="diag-label">${label}:</span>
         <span class="diag-value" style="${color ? `color: ${color};` : ''}">${value}</span>
       </div>
@@ -587,6 +605,43 @@ export class HvacFusionSystemCard extends LitElement {
       const rawPhase = xoverAttrs.system_phase || 'unknown';
       const label = String(rawPhase).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
       pills.push(pill('System Phase', label));
+    }
+
+    if (this.shouldShowAttribute('outdoor_temp_source')) {
+      const rawSrc = String(xoverAttrs.outdoor_temp_source || '').toLowerCase();
+      const entityId = xoverAttrs.outdoor_temp_entity ? String(xoverAttrs.outdoor_temp_entity) : '';
+      const ageMins = this.parseFiniteNumber(xoverAttrs.outdoor_temp_age_minutes);
+      const entityName = entityId
+        ? String(this.hass?.states?.[entityId]?.attributes?.friendly_name || entityId)
+        : '';
+
+      if (rawSrc === 'unavailable' || (!entityId && xoverAttrs.outdoor_temp === null)) {
+        pills.push(
+          pill(
+            'Outdoor Sensor',
+            'Unavailable',
+            '#f87171',
+            'All configured outdoor temperature sources are unavailable'
+          )
+        );
+      } else if (rawSrc) {
+        const srcLabel =
+          rawSrc === 'primary'
+            ? 'Primary'
+            : rawSrc === 'fallback'
+              ? 'Fallback'
+              : rawSrc === 'cached'
+                ? ageMins !== null
+                  ? `Cached, ${Math.round(ageMins)}m`
+                  : 'Cached'
+                : rawSrc;
+        const displayVal = entityName ? `${entityName} (${srcLabel})` : srcLabel;
+        const color = rawSrc === 'primary' ? undefined : '#fbbf24';
+        const tip = entityId
+          ? `Active outdoor temperature entity: ${entityId} (${srcLabel})`
+          : `Outdoor temperature source: ${srcLabel}`;
+        pills.push(pill('Outdoor Sensor', displayVal, color, tip));
+      }
     }
 
     if (this.shouldShowAttribute('dispatch_overhead_reason')) {
@@ -689,6 +744,38 @@ export class HvacFusionSystemCard extends LitElement {
     const copStarVal = this.parseFiniteNumber(xoverAttrs.break_even_cop);
     const copStar = copStarVal !== null ? ` (COP* ${copStarVal.toFixed(2)})` : '';
 
+    const outdoorTempVal = this.parseFiniteNumber(xoverAttrs.outdoor_temp);
+    const outdoorSrc = String(xoverAttrs.outdoor_temp_source || '').toLowerCase();
+    const outdoorEntity = xoverAttrs.outdoor_temp_entity ? String(xoverAttrs.outdoor_temp_entity) : '';
+    const outdoorAge = this.parseFiniteNumber(xoverAttrs.outdoor_temp_age_minutes);
+    const showOutdoorPill = outdoorTempVal !== null || outdoorSrc === 'unavailable';
+    let outdoorBadgeClass = 'badge-outdoor';
+    let outdoorBadgeText = '';
+    let outdoorTooltip = '';
+    if (outdoorTempVal !== null) {
+      const tempStr = `${outdoorTempVal.toFixed(1)} °F`;
+      if (outdoorSrc === 'fallback') {
+        outdoorBadgeClass = 'badge-outdoor-warn';
+        outdoorBadgeText = `⚠️ Outside: ${tempStr} (Fallback)`;
+      } else if (outdoorSrc === 'cached') {
+        outdoorBadgeClass = 'badge-outdoor-warn';
+        outdoorBadgeText = `⚠️ Outside: ${tempStr} (Cached)`;
+      } else {
+        outdoorBadgeText = `🌡️ Outside: ${tempStr}`;
+      }
+      const entityLabel = outdoorEntity
+        ? String(this.hass?.states?.[outdoorEntity]?.attributes?.friendly_name || outdoorEntity)
+        : '';
+      const agePart = outdoorAge !== null && outdoorSrc === 'cached' ? ` · ${Math.round(outdoorAge)}m old` : '';
+      outdoorTooltip = entityLabel
+        ? `Outdoor Temperature: ${tempStr} via ${entityLabel} (${outdoorSrc || 'primary'}${agePart})`
+        : `Outdoor Temperature: ${tempStr}`;
+    } else if (outdoorSrc === 'unavailable') {
+      outdoorBadgeClass = 'badge-outdoor-error';
+      outdoorBadgeText = '⚠️ Outside: Unavailable';
+      outdoorTooltip = 'All configured outdoor temperature sources are unavailable (fail-safe mode)';
+    }
+
     const rateState = this.getCostRateState();
     const rateAttrs = rateState?.attributes || {};
     const savingsState = this.getSavingsState();
@@ -750,6 +837,13 @@ export class HvacFusionSystemCard extends LitElement {
           </div>
 
           <div class="header-pills">
+            ${showOutdoorPill
+              ? html`
+                  <span class="status-badge ${outdoorBadgeClass}" title="${outdoorTooltip}">
+                    ${outdoorBadgeText}
+                  </span>
+                `
+              : ''}
             <span class="status-badge badge-xover" title="Economic Crossover Temperature & Break-Even COP">
               ⚖️ Crossover: ${xoverText}${copStar}
             </span>

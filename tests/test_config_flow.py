@@ -1602,3 +1602,90 @@ async def test_options_flow_outdoor_temp_weather_and_fallbacks(
         "sensor.odu_outdoor",
         "weather.nws_backup",
     ]
+
+
+@pytest.mark.asyncio
+async def test_temperature_selectors_filter_non_temperature_sensors(
+    hass: HomeAssistant,
+) -> None:
+    """Temperature entity pickers restrict `sensor` domain to temperature device_class/unit."""
+    from custom_components.hvac_fusion.const import (
+        CONF_OCCUPANCY_SENSORS,
+        CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
+        CONF_TEMP_SENSORS,
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="HVAC Fusion",
+        data={
+            CONF_NAME: "HVAC Fusion",
+            CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+            CONF_TARIFFS: {},
+            CONF_PRODUCERS: {},
+            CONF_SPACES: [
+                {
+                    CONF_ID: "lr",
+                    CONF_NAME: "Living Room",
+                    CONF_TEMP_SENSOR: "sensor.lr_temp",
+                    CONF_EMITTERS: [],
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    def _get_selector_cfg(result: dict, field: str) -> dict:
+        for key, val in result["data_schema"].schema.items():
+            if getattr(key, "schema", key) == field:
+                return val.serialize()["selector"]["entity"]
+        raise AssertionError(f"Field {field} not found in schema")
+
+    # 1. Global Settings outdoor temperature selectors
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res_env = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "global_settings"}
+    )
+    out_primary = _get_selector_cfg(res_env, CONF_OUTDOOR_TEMPERATURE_ENTITY)
+    out_fallback = _get_selector_cfg(
+        res_env, CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES
+    )
+    assert out_primary["filter"] == [
+        {"domain": ["sensor"], "device_class": ["temperature"]},
+        {"domain": ["sensor"], "unit_of_measurement": ["°F", "°C"]},
+        {"domain": ["weather"]},
+    ]
+    assert out_fallback["filter"] == out_primary["filter"]
+    assert out_fallback["multiple"] is True
+    assert out_fallback["reorder"] is True
+
+    # 2. Space Edit indoor temperature selectors
+    res2 = await hass.config_entries.options.async_init(entry.entry_id)
+    res2 = await hass.config_entries.options.async_configure(
+        res2["flow_id"], {"next_step_id": "spaces_menu"}
+    )
+    res2 = await hass.config_entries.options.async_configure(
+        res2["flow_id"], {"space_action": "lr"}
+    )
+    res2 = await hass.config_entries.options.async_configure(
+        res2["flow_id"], {"action": "edit"}
+    )
+    in_primary = _get_selector_cfg(res2, CONF_TEMP_SENSOR)
+    in_extra = _get_selector_cfg(res2, CONF_TEMP_SENSORS)
+    assert in_primary["filter"] == [
+        {"domain": ["sensor"], "device_class": ["temperature"]},
+        {"domain": ["sensor"], "unit_of_measurement": ["°F", "°C"]},
+        {"domain": ["climate"]},
+    ]
+    assert in_extra["filter"] == in_primary["filter"]
+    assert in_extra["multiple"] is True
+
+    in_occ = _get_selector_cfg(res2, CONF_OCCUPANCY_SENSORS)
+    assert in_occ["filter"] == [
+        {
+            "domain": ["binary_sensor"],
+            "device_class": ["occupancy", "presence", "motion"],
+        },
+        {"domain": ["light", "switch", "media_player"]},
+    ]
+    assert in_occ["multiple"] is True
