@@ -22,6 +22,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import Optional, section
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
 from .const import (
@@ -74,6 +75,24 @@ from .const import (
 from .profile_store import async_fetch_remote_index, normalize_profile_id
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _get_own_entity_ids(hass: HomeAssistant | None) -> list[str]:
+    """Return sorted entity IDs owned by `hvac_fusion` (excluded from sensor/emitter pickers)."""
+    if hass is None:
+        return []
+    try:
+        ent_reg = er.async_get(hass)
+        if not ent_reg or not hasattr(ent_reg, "entities"):
+            return []
+        return sorted(
+            entry.entity_id
+            for entry in ent_reg.entities.values()
+            if getattr(entry, "platform", None) == DOMAIN
+        )
+    except Exception:  # noqa: BLE001 - safe under lightweight mocked hass
+        return []
+
 
 _TEMP_SENSOR_FILTERS: list[selector.EntityFilterSelectorConfig] = [
     selector.EntityFilterSelectorConfig(
@@ -391,11 +410,15 @@ class HvacFusionConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
             return self.async_create_entry(title=title, data=entry_data)
 
+        own_entities = _get_own_entity_ids(self.hass)
         schema = vol.Schema(
             {
                 vol.Optional(CONF_NAME, default="HVAC Fusion"): str,
                 vol.Required(CONF_OUTDOOR_TEMPERATURE_ENTITY): selector.EntitySelector(
-                    selector.EntitySelectorConfig(filter=_OUTDOOR_TEMP_ENTITY_FILTERS)
+                    selector.EntitySelectorConfig(
+                        filter=_OUTDOOR_TEMP_ENTITY_FILTERS,
+                        exclude_entities=own_entities,
+                    )
                 ),
                 vol.Optional(CONF_SOLAR_EXPORT_ENTITY): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor")
@@ -486,13 +509,17 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
 
             return await self.async_step_init()
 
+        own_entities = _get_own_entity_ids(self.hass)
         schema = vol.Schema(
             {
                 vol.Required(
                     CONF_OUTDOOR_TEMPERATURE_ENTITY,
                     default=self._options.get(CONF_OUTDOOR_TEMPERATURE_ENTITY, ""),
                 ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(filter=_OUTDOOR_TEMP_ENTITY_FILTERS)
+                    selector.EntitySelectorConfig(
+                        filter=_OUTDOOR_TEMP_ENTITY_FILTERS,
+                        exclude_entities=own_entities,
+                    )
                 ),
                 vol.Optional(
                     CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
@@ -504,6 +531,7 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
                         filter=_OUTDOOR_TEMP_ENTITY_FILTERS,
+                        exclude_entities=own_entities,
                         multiple=True,
                         reorder=True,
                     )
@@ -1621,15 +1649,20 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     self._selected_space_id = s_id
                     return await self.async_step_space_manage(default_action="back")
 
+        own_entities = _get_own_entity_ids(self.hass)
         schema_dict: dict[Any, Any] = {
             vol.Optional(CONF_NAME): str,
             vol.Optional(CONF_ID): str,
             vol.Optional(CONF_TEMP_SENSOR): selector.EntitySelector(
-                selector.EntitySelectorConfig(filter=_INDOOR_TEMP_ENTITY_FILTERS)
+                selector.EntitySelectorConfig(
+                    filter=_INDOOR_TEMP_ENTITY_FILTERS,
+                    exclude_entities=own_entities,
+                )
             ),
             vol.Optional(CONF_TEMP_SENSORS, default=[]): selector.EntitySelector(
                 selector.EntitySelectorConfig(
                     filter=_INDOOR_TEMP_ENTITY_FILTERS,
+                    exclude_entities=own_entities,
                     multiple=True,
                 )
             ),
@@ -1898,13 +1931,17 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
         raw_env = float(space.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE))
         env_default = str(max(1, min(10, round(raw_env))))
 
+        own_entities = _get_own_entity_ids(self.hass)
         schema = vol.Schema(
             {
                 vol.Required(CONF_NAME, default=space.get(CONF_NAME, s_id)): str,
                 vol.Required(
                     CONF_TEMP_SENSOR, default=space.get(CONF_TEMP_SENSOR, "")
                 ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(filter=_INDOOR_TEMP_ENTITY_FILTERS)
+                    selector.EntitySelectorConfig(
+                        filter=_INDOOR_TEMP_ENTITY_FILTERS,
+                        exclude_entities=own_entities,
+                    )
                 ),
                 vol.Optional(
                     CONF_TEMP_SENSORS,
@@ -1918,6 +1955,7 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
                         filter=_INDOOR_TEMP_ENTITY_FILTERS,
+                        exclude_entities=own_entities,
                         multiple=True,
                     )
                 ),
@@ -2457,7 +2495,10 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     )
                 ),
                 vol.Optional(CONF_ENTITY_ID): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["climate", "switch"])
+                    selector.EntitySelectorConfig(
+                        domain=[Platform.CLIMATE, Platform.SWITCH],
+                        exclude_entities=_get_own_entity_ids(self.hass),
+                    )
                 ),
                 vol.Optional(CONF_OFFSET, default=0.0): selector.NumberSelector(
                     selector.NumberSelectorConfig(
@@ -2680,7 +2721,10 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     if emitter_data.get(CONF_ENTITY_ID)
                     else vol.Optional(CONF_ENTITY_ID)
                 ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["climate", "switch"])
+                    selector.EntitySelectorConfig(
+                        domain=[Platform.CLIMATE, Platform.SWITCH],
+                        exclude_entities=_get_own_entity_ids(self.hass),
+                    )
                 ),
                 vol.Optional(
                     CONF_OFFSET, default=emitter_data.get(CONF_OFFSET, 0.0)

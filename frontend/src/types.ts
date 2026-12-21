@@ -132,6 +132,7 @@ export interface RoomSensorContribution {
   unoccupied_certainty: number;
   contradiction?: boolean;
   degraded?: boolean;
+  has_occupancy_sensors?: boolean;
   sensors: TempSensorContribution[];
 }
 

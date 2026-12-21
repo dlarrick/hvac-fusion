@@ -153,6 +153,7 @@ class RoomTempSynthesis:
     comfort_weight_share: float
     physical_weight_share: float
     degraded: bool
+    has_occupancy_sensors: bool = False
     sensors: tuple[EvaluatedTempSensor, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
@@ -175,6 +176,7 @@ class RoomTempSynthesis:
             "comfort_weight_share": round(self.comfort_weight_share, 3),
             "physical_weight_share": round(self.physical_weight_share, 3),
             "degraded": self.degraded,
+            "has_occupancy_sensors": self.has_occupancy_sensors,
             "sensors": [
                 {
                     **s.to_dict(),
@@ -250,6 +252,7 @@ class SpaceTempSynthesis:
                     "unoccupied_certainty": round(room.unoccupied_certainty, 0),
                     "contradiction": room.contradiction,
                     "degraded": room.degraded,
+                    "has_occupancy_sensors": room.has_occupancy_sensors,
                     "sensors": [
                         {
                             "entity_id": s.entity_id,
@@ -591,8 +594,9 @@ def synthesize_space_temperature(
             )
         )
 
+        room_occ_readings = occ_by_room.get(room_id, ())
         occ_cert, unocc_cert, contradiction = compute_room_occupancy_certainty(
-            occ_by_room.get(room_id, ()), now_utc=now_ref
+            room_occ_readings, now_utc=now_ref
         )
         measurement_quality = (ROOM_SPATIAL_SIGMA_FLOOR_F / effective_sigma) ** 2
         occ_factor = compute_occupancy_relevance_factor(
@@ -624,6 +628,7 @@ def synthesize_space_temperature(
             "occupancy_factor": occ_factor,
             "degraded": round(max(room_neg_err, room_pos_err), 2)
             > SYNTHESIS_DEGRADED_UNCERTAINTY_F,
+            "has_occupancy_sensors": bool(room_occ_readings),
             "sensors": sensors_out,
         }
 
@@ -701,6 +706,7 @@ def synthesize_space_temperature(
             comfort_weight_share=comfort_weights[room_id] / total_comfort_w,
             physical_weight_share=physical_weights[room_id] / total_physical_w,
             degraded=info["degraded"],
+            has_occupancy_sensors=info["has_occupancy_sensors"],
             sensors=info["sensors"],
         )
 
