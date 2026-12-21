@@ -7,8 +7,10 @@ import {
   HAScheduleItem,
   HomeAssistant,
   InternalBlock,
+  RoomSensorContribution,
   ScheduleDay,
-  StatusCardConfig
+  StatusCardConfig,
+  TempSensorContribution
 } from './types';
 import {
   convertToInternalBlocks,
@@ -714,6 +716,161 @@ export class HvacFusionStatusCard extends LitElement {
       color: var(--primary-text-color, #f1f5f9);
       word-break: break-word;
     }
+
+    /* Grouped-by-room temperature sensor contributions */
+    .sensor-contrib-section {
+      margin-top: 2px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sensor-contrib-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--secondary-text-color, #94a3b8);
+      padding-bottom: 4px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .sensor-room-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .sensor-room-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto minmax(44px, 72px) 38px;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.76rem;
+    }
+
+    .sensor-room-name {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-weight: 600;
+      color: var(--primary-text-color, #f1f5f9);
+    }
+
+    .sensor-name-truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .occ-badge {
+      font-size: 0.65rem;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      line-height: 1.3;
+    }
+
+    .occ-badge.occ {
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .occ-badge.empty {
+      background: rgba(148, 163, 184, 0.12);
+      color: #94a3b8;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+
+    .occ-badge.mixed {
+      background: rgba(251, 191, 36, 0.16);
+      color: #fcd34d;
+      border: 1px solid rgba(251, 191, 36, 0.35);
+    }
+
+    .occ-badge.neutral {
+      background: rgba(255, 255, 255, 0.05);
+      color: #94a3b8;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .sensor-temp {
+      font-weight: 600;
+      color: var(--primary-text-color, #f1f5f9);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sensor-sigma {
+      font-size: 0.7rem;
+      color: var(--secondary-text-color, #94a3b8);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sensor-sigma.degraded {
+      color: #fbbf24;
+      font-weight: 600;
+    }
+
+    .weight-bar-track {
+      height: 6px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .weight-bar-fill {
+      height: 100%;
+      border-radius: 3px;
+      background: linear-gradient(90deg, #38bdf8, #818cf8);
+    }
+
+    .weight-bar-fill.degraded {
+      background: linear-gradient(90deg, #f59e0b, #fbbf24);
+    }
+
+    .weight-pct {
+      text-align: right;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--primary-text-color, #e2e8f0);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .sensor-subrow {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto 38px;
+      align-items: center;
+      gap: 8px;
+      padding-left: 12px;
+      font-size: 0.71rem;
+      color: var(--secondary-text-color, #94a3b8);
+    }
+
+    .sensor-subrow-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sensor-flag {
+      font-size: 0.65rem;
+      color: #fbbf24;
+      font-weight: 600;
+      margin-left: 4px;
+    }
   `;
 
   render() {
@@ -935,6 +1092,7 @@ export class HvacFusionStatusCard extends LitElement {
                         <div class="diag-pills">
                           ${this.renderDiagnosticAttributes(stateObj?.attributes || {})}
                         </div>
+                        ${this.renderSensorContributions(stateObj?.attributes || {})}
                       </div>
                     `
                   : ''}
@@ -952,8 +1110,8 @@ export class HvacFusionStatusCard extends LitElement {
 
   private renderDiagnosticAttributes(attrs: Record<string, any>) {
     const pills = [];
-    const pill = (label: string, value: string, color?: string) => html`
-      <div class="diag-pill" title="${label}: ${value}">
+    const pill = (label: string, value: string, color?: string, tooltip?: string) => html`
+      <div class="diag-pill" title="${tooltip || `${label}: ${value}`}">
         <span class="diag-label">${label}:</span>
         <span class="diag-value" style="${color ? `color: ${color};` : ''}">${value}</span>
       </div>
@@ -1001,6 +1159,49 @@ export class HvacFusionStatusCard extends LitElement {
       pills.push(pill('Economic Crossover', label));
     }
 
+    if (this.shouldShowAttribute('temp_confidence_range')) {
+      const range = attrs.temp_confidence_range;
+      const isDegraded = Boolean(attrs.temp_sensor_degraded);
+      if (
+        Array.isArray(range) &&
+        range.length === 2 &&
+        typeof range[0] === 'number' &&
+        typeof range[1] === 'number'
+      ) {
+        const rangeStr = `${range[0].toFixed(1)}–${range[1].toFixed(1)} °F${
+          isDegraded ? ' ⚠️ Degraded' : ''
+        }`;
+        const unc =
+          typeof attrs.temp_uncertainty_f === 'number'
+            ? ` (max uncertainty ±${attrs.temp_uncertainty_f.toFixed(1)} °F)`
+            : '';
+        pills.push(
+          pill(
+            'Temp Range',
+            rangeStr,
+            isDegraded ? '#fbbf24' : undefined,
+            `Estimated confidence interval for the space temperature${unc}${
+              isDegraded ? ' — degraded sensor reliability' : ''
+            }`
+          )
+        );
+      }
+    }
+
+    if (this.shouldShowAttribute('physical_temperature')) {
+      const phys = attrs.physical_temperature;
+      if (typeof phys === 'number' && !Number.isNaN(phys)) {
+        pills.push(
+          pill(
+            'Space Average',
+            `${phys.toFixed(1)} °F`,
+            undefined,
+            'Average room temperature across the space, without occupancy weighting (used for thermal-mass & cost tracking)'
+          )
+        );
+      }
+    }
+
     if (this.shouldShowAttribute('window_open')) {
       const isOpen = Boolean(attrs.window_open);
       pills.push(
@@ -1031,6 +1232,141 @@ export class HvacFusionStatusCard extends LitElement {
     }
 
     return pills;
+  }
+
+  private getSensorDisplayName(entityId: string): string {
+    const st = this.hass?.states?.[entityId];
+    return String(st?.attributes?.friendly_name || entityId);
+  }
+
+  private formatSensorUncertainty(s: TempSensorContribution, roomDegraded?: boolean): string {
+    if (
+      roomDegraded ||
+      (Array.isArray(s.confidence_range) &&
+        s.confidence_range.length === 2 &&
+        Math.abs((s.temp_f - s.confidence_range[0]) - (s.confidence_range[1] - s.temp_f)) > 0.3)
+    ) {
+      return `[${s.confidence_range[0].toFixed(1)}–${s.confidence_range[1].toFixed(1)}°]`;
+    }
+    return `±${s.sigma_f.toFixed(1)}°`;
+  }
+
+  private renderRoomOccupancyBadge(room: RoomSensorContribution) {
+    const occ = Number(room.occupied_certainty || 0);
+    const unocc = Number(room.unoccupied_certainty || 0);
+    if (room.contradiction) {
+      return html`<span
+        class="occ-badge mixed"
+        title="Conflicting occupancy signals (Occupied ${occ}% / Empty ${unocc}%)"
+        >Mixed</span
+      >`;
+    }
+    if (occ >= 50) {
+      return html`<span class="occ-badge occ" title="Occupied certainty ${occ}%">Occ</span>`;
+    }
+    if (unocc >= 50) {
+      return html`<span
+        class="occ-badge empty"
+        title="Unoccupied certainty ${unocc}% (allowed to float)"
+        >Empty</span
+      >`;
+    }
+    if (occ > 0 || unocc > 0) {
+      return html`<span
+        class="occ-badge neutral"
+        title="Transitioning (Occupied ${occ}% / Empty ${unocc}%)"
+        >~</span
+      >`;
+    }
+    return html`<span class="occ-badge neutral" title="No occupancy sensor in this room">—</span>`;
+  }
+
+  private renderSensorContributions(attrs: Record<string, any>) {
+    if (!this.shouldShowAttribute('temp_sensor_contributions')) {
+      return '';
+    }
+    const rooms: RoomSensorContribution[] = Array.isArray(attrs.temp_sensor_contributions)
+      ? attrs.temp_sensor_contributions
+      : [];
+    if (rooms.length === 0) {
+      return '';
+    }
+
+    return html`
+      <div class="sensor-contrib-section">
+        <div class="sensor-contrib-header">
+          <span>Temperature Sensors</span>
+          <span>Weight</span>
+        </div>
+        ${rooms.map((room) => {
+          const sensors = Array.isArray(room.sensors) ? room.sensors : [];
+          const singleSensor = sensors.length === 1 ? sensors[0] : null;
+          const pct = Math.max(0, Math.min(100, Number(room.weight_pct || 0)));
+          const roomRange =
+            Array.isArray(room.confidence_range) && room.confidence_range.length === 2
+              ? `${room.confidence_range[0].toFixed(1)}–${room.confidence_range[1].toFixed(1)} °F`
+              : '';
+          const singleTooltip = singleSensor
+            ? `${this.getSensorDisplayName(singleSensor.entity_id)} (${singleSensor.entity_id}) · Range ${singleSensor.confidence_range[0].toFixed(1)}–${singleSensor.confidence_range[1].toFixed(1)} °F${
+                singleSensor.outlier_flagged ? ' · Outlier down-weighted' : ''
+              }${
+                singleSensor.stale_extra_sigma_f && singleSensor.stale_extra_sigma_f > 0
+                  ? ` · Stale (+${singleSensor.stale_extra_sigma_f.toFixed(1)}°)`
+                  : ''
+              }`
+            : `${room.room_name} · Range ${roomRange}`;
+
+          return html`
+            <div class="sensor-room-group">
+              <div class="sensor-room-row" title="${singleTooltip}">
+                <div class="sensor-room-name">
+                  <span class="sensor-name-truncate">${room.room_name}</span>
+                  ${this.renderRoomOccupancyBadge(room)}
+                </div>
+                <span class="sensor-temp">${Number(room.temp_f).toFixed(1)} °F</span>
+                <span class="sensor-sigma ${room.degraded ? 'degraded' : ''}">
+                  ${singleSensor
+                    ? this.formatSensorUncertainty(singleSensor, room.degraded)
+                    : room.degraded
+                    ? `[${roomRange.replace(' °F', '°')}] ⚠️`
+                    : ''}
+                </span>
+                <div class="weight-bar-track">
+                  <div
+                    class="weight-bar-fill ${room.degraded ? 'degraded' : ''}"
+                    style="width: ${pct}%;"
+                  ></div>
+                </div>
+                <span class="weight-pct">${Math.round(pct)}%</span>
+              </div>
+
+              ${!singleSensor
+                ? sensors.map((s) => {
+                    const sName = this.getSensorDisplayName(s.entity_id);
+                    const sTip = `${sName} (${s.entity_id}) · ${s.kind} · Range ${s.confidence_range[0].toFixed(1)}–${s.confidence_range[1].toFixed(1)} °F · ${s.room_weight_pct.toFixed(0)}% of room (${s.weight_pct.toFixed(0)}% of space)${
+                      s.outlier_flagged ? ' · Outlier' : ''
+                    }`;
+                    return html`
+                      <div class="sensor-subrow" title="${sTip}">
+                        <span class="sensor-subrow-name">
+                          ${sName}${s.outlier_flagged
+                            ? html`<span class="sensor-flag">outlier</span>`
+                            : ''}
+                        </span>
+                        <span>${Number(s.temp_f).toFixed(1)} °F</span>
+                        <span class="sensor-sigma ${room.degraded ? 'degraded' : ''}">
+                          ${this.formatSensorUncertainty(s, room.degraded)}
+                        </span>
+                        <span class="weight-pct">${Math.round(Number(s.weight_pct || 0))}%</span>
+                      </div>
+                    `;
+                  })
+                : ''}
+            </div>
+          `;
+        })}
+      </div>
+    `;
   }
 }
 

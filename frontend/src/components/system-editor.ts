@@ -4,6 +4,7 @@ import { DEFAULT_SYSTEM_DIAGNOSTICS, HomeAssistant, SystemCardConfig } from '../
 
 const AVAILABLE_SYSTEM_DIAGNOSTICS = [
   { key: 'system_phase', label: 'System Phase' },
+  { key: 'outdoor_temp_source', label: 'Outdoor Temperature Sensor & Source' },
   { key: 'dispatch_overhead_reason', label: 'Dispatch Overhead / Sub-optimal Reason' },
   { key: 'break_even_cop', label: 'Break-Even COP' },
   { key: 'control_enabled', label: 'Control Mode (Autonomous / Dry Run)' },

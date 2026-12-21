@@ -11,7 +11,15 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME, Platform
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.const import (
+    CONF_ENTITY_ID,
+    CONF_ID,
+    CONF_NAME,
+    Platform,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import Optional, section
 from homeassistant.helpers import selector
@@ -66,6 +74,45 @@ from .const import (
 from .profile_store import async_fetch_remote_index, normalize_profile_id
 
 _LOGGER = logging.getLogger(__name__)
+
+_TEMP_SENSOR_FILTERS: list[selector.EntityFilterSelectorConfig] = [
+    selector.EntityFilterSelectorConfig(
+        domain=Platform.SENSOR,
+        device_class=SensorDeviceClass.TEMPERATURE,
+    ),
+    selector.EntityFilterSelectorConfig(
+        domain=Platform.SENSOR,
+        unit_of_measurement=[
+            UnitOfTemperature.FAHRENHEIT,
+            UnitOfTemperature.CELSIUS,
+        ],
+    ),
+]
+_INDOOR_TEMP_ENTITY_FILTERS: list[selector.EntityFilterSelectorConfig] = [
+    *_TEMP_SENSOR_FILTERS,
+    selector.EntityFilterSelectorConfig(domain=Platform.CLIMATE),
+]
+_OUTDOOR_TEMP_ENTITY_FILTERS: list[selector.EntityFilterSelectorConfig] = [
+    *_TEMP_SENSOR_FILTERS,
+    selector.EntityFilterSelectorConfig(domain=Platform.WEATHER),
+]
+_OCCUPANCY_ENTITY_FILTERS: list[selector.EntityFilterSelectorConfig] = [
+    selector.EntityFilterSelectorConfig(
+        domain=Platform.BINARY_SENSOR,
+        device_class=[
+            BinarySensorDeviceClass.OCCUPANCY,
+            BinarySensorDeviceClass.PRESENCE,
+            BinarySensorDeviceClass.MOTION,
+        ],
+    ),
+    selector.EntityFilterSelectorConfig(
+        domain=[
+            Platform.LIGHT,
+            Platform.SWITCH,
+            Platform.MEDIA_PLAYER,
+        ]
+    ),
+]
 
 ENVELOPE_SCORE_OPTIONS: list[selector.SelectOptionDict] = [
     {"value": "1", "label": "1 — Uninsulated & drafty"},
@@ -348,7 +395,7 @@ class HvacFusionConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             {
                 vol.Optional(CONF_NAME, default="HVAC Fusion"): str,
                 vol.Required(CONF_OUTDOOR_TEMPERATURE_ENTITY): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
+                    selector.EntitySelectorConfig(filter=_OUTDOOR_TEMP_ENTITY_FILTERS)
                 ),
                 vol.Optional(CONF_SOLAR_EXPORT_ENTITY): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor")
@@ -445,7 +492,7 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     CONF_OUTDOOR_TEMPERATURE_ENTITY,
                     default=self._options.get(CONF_OUTDOOR_TEMPERATURE_ENTITY, ""),
                 ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
+                    selector.EntitySelectorConfig(filter=_OUTDOOR_TEMP_ENTITY_FILTERS)
                 ),
                 vol.Optional(
                     CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
@@ -456,8 +503,9 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     ),
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
-                        domain=["sensor", "weather"],
+                        filter=_OUTDOOR_TEMP_ENTITY_FILTERS,
                         multiple=True,
+                        reorder=True,
                     )
                 ),
                 vol.Optional(
@@ -1577,24 +1625,17 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             vol.Optional(CONF_NAME): str,
             vol.Optional(CONF_ID): str,
             vol.Optional(CONF_TEMP_SENSOR): selector.EntitySelector(
-                selector.EntitySelectorConfig(
-                    domain=[Platform.SENSOR, Platform.CLIMATE]
-                )
+                selector.EntitySelectorConfig(filter=_INDOOR_TEMP_ENTITY_FILTERS)
             ),
             vol.Optional(CONF_TEMP_SENSORS, default=[]): selector.EntitySelector(
                 selector.EntitySelectorConfig(
-                    domain=[Platform.SENSOR, Platform.CLIMATE],
+                    filter=_INDOOR_TEMP_ENTITY_FILTERS,
                     multiple=True,
                 )
             ),
             vol.Optional(CONF_OCCUPANCY_SENSORS, default=[]): selector.EntitySelector(
                 selector.EntitySelectorConfig(
-                    domain=[
-                        Platform.BINARY_SENSOR,
-                        Platform.LIGHT,
-                        Platform.SWITCH,
-                        Platform.MEDIA_PLAYER,
-                    ],
+                    filter=_OCCUPANCY_ENTITY_FILTERS,
                     multiple=True,
                 )
             ),
@@ -1863,9 +1904,7 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 vol.Required(
                     CONF_TEMP_SENSOR, default=space.get(CONF_TEMP_SENSOR, "")
                 ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(
-                        domain=[Platform.SENSOR, Platform.CLIMATE]
-                    )
+                    selector.EntitySelectorConfig(filter=_INDOOR_TEMP_ENTITY_FILTERS)
                 ),
                 vol.Optional(
                     CONF_TEMP_SENSORS,
@@ -1878,7 +1917,7 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     ],
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
-                        domain=[Platform.SENSOR, Platform.CLIMATE],
+                        filter=_INDOOR_TEMP_ENTITY_FILTERS,
                         multiple=True,
                     )
                 ),
@@ -1889,12 +1928,7 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     ),
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
-                        domain=[
-                            Platform.BINARY_SENSOR,
-                            Platform.LIGHT,
-                            Platform.SWITCH,
-                            Platform.MEDIA_PLAYER,
-                        ],
+                        filter=_OCCUPANCY_ENTITY_FILTERS,
                         multiple=True,
                     )
                 ),

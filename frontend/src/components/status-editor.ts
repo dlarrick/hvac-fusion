@@ -284,6 +284,45 @@ export class HvacFusionStatusEditor extends LitElement {
                   <label class="checkbox-item">
                     <input
                       type="checkbox"
+                      ?checked=${selectedAttrs.includes('temp_confidence_range')}
+                      @change=${(e: Event) =>
+                        this._toggleDiagnosticAttribute(
+                          'temp_confidence_range',
+                          (e.target as HTMLInputElement).checked
+                        )}
+                    />
+                    <span>Temperature Confidence Range (Uncertainty bounds & degraded alert)</span>
+                  </label>
+
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
+                      ?checked=${selectedAttrs.includes('physical_temperature')}
+                      @change=${(e: Event) =>
+                        this._toggleDiagnosticAttribute(
+                          'physical_temperature',
+                          (e.target as HTMLInputElement).checked
+                        )}
+                    />
+                    <span>Space Average Temperature (Average across rooms without occupancy weighting)</span>
+                  </label>
+
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
+                      ?checked=${selectedAttrs.includes('temp_sensor_contributions')}
+                      @change=${(e: Event) =>
+                        this._toggleDiagnosticAttribute(
+                          'temp_sensor_contributions',
+                          (e.target as HTMLInputElement).checked
+                        )}
+                    />
+                    <span>Temperature Sensor Contributions (Grouped-by-room sensor weights)</span>
+                  </label>
+
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
                       ?checked=${selectedAttrs.includes('explanation')}
                       @change=${(e: Event) =>
                         this._toggleDiagnosticAttribute(

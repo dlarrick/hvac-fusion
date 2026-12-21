@@ -110,17 +110,45 @@ export const ProducerType = {
   MODULATING_BOILER: 'modulating_boiler'
 } as const;
 
+export interface TempSensorContribution {
+  entity_id: string;
+  kind: string;
+  temp_f: number;
+  sigma_f: number;
+  confidence_range: [number, number];
+  weight_pct: number;
+  room_weight_pct: number;
+  stale_extra_sigma_f?: number;
+  outlier_flagged?: boolean;
+}
+
+export interface RoomSensorContribution {
+  room_id: string;
+  room_name: string;
+  temp_f: number;
+  confidence_range: [number, number];
+  weight_pct: number;
+  occupied_certainty: number;
+  unoccupied_certainty: number;
+  contradiction?: boolean;
+  degraded?: boolean;
+  sensors: TempSensorContribution[];
+}
+
 export const DEFAULT_STATUS_DIAGNOSTICS: readonly string[] = [
   'phase',
   'active_producer',
   'rapid_recovery',
   'economic_crossover_temp',
+  'temp_confidence_range',
+  'temp_sensor_contributions',
   'explanation',
   'window_open'
 ];
 
 export const DEFAULT_SYSTEM_DIAGNOSTICS: readonly string[] = [
   'system_phase',
+  'outdoor_temp_source',
   'dispatch_overhead_reason',
   'control_enabled',
   'heat_pump',

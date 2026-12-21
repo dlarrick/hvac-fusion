@@ -977,3 +977,64 @@ async def test_window_sensor_change_triggers_immediate_evaluation(
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_unload_after_started_event_logs_no_unknown_listener_error(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Unloading after EVENT_HOMEASSISTANT_STARTED must not log unknown listener errors."""
+    import logging
+    from unittest.mock import patch
+
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+    from homeassistant.core import CoreState
+    from pytest_homeassistant.common import MockConfigEntry
+
+    from custom_components.hvac_fusion import DOMAIN
+
+    hass.states.async_set("sensor.outdoor_temp", "35.0")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="HVAC Fusion",
+        data={
+            CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+            CONF_TARIFFS: {CONF_ELECTRIC_COST_PER_KWH: 0.20},
+            CONF_PRODUCERS: {},
+            CONF_SPACES: [],
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    prev_state = hass.state
+    try:
+        with (
+            patch(
+                "custom_components.hvac_fusion.frontend_loader.async_register_frontend",
+                new=AsyncMock(),
+            ),
+            caplog.at_level(logging.ERROR, logger="homeassistant.core"),
+        ):
+            # Case 1: Setup during boot -> EVENT_HOMEASSISTANT_STARTED fires -> unload
+            hass.state = CoreState.starting
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+            hass.state = CoreState.running
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+            await hass.async_block_till_done()
+
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
+
+            # Case 2: Setup during boot -> unload BEFORE EVENT_HOMEASSISTANT_STARTED fires
+            hass.state = CoreState.starting
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
+
+        assert "Unable to remove unknown job listener" not in caplog.text
+    finally:
+        hass.state = prev_state
