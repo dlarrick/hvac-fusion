@@ -1207,6 +1207,17 @@ async def test_esphome_onboard_sensor_device_pairing_transitions_and_boot_safety
     e_orphan_temp = ent_reg.async_get_or_create(
         "sensor", "esphome", "orphan_onboard_temp"
     )
+    hall_dev = dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={("ecobee", "hall_ss")},
+        name="Hall SmartSensor",
+    )
+    e_hall_t = ent_reg.async_get_or_create(
+        "sensor", "ecobee", "hall_temp", device_id=hall_dev.id
+    )
+    e_hall_o = ent_reg.async_get_or_create(
+        "binary_sensor", "ecobee", "hall_occ", device_id=hall_dev.id
+    )
 
     t0 = dt_util.utcnow()
     # Simulate HA boot: every entity has `last_changed == t0`
@@ -1214,16 +1225,14 @@ async def test_esphome_onboard_sensor_device_pairing_transitions_and_boot_safety
     hass.states.async_set(e_ms_climate.entity_id, "off", {"current_temperature": 62.0})
     hass.states.async_set(e_ms_temp.entity_id, "62.0")
     hass.states.async_set(e_orphan_temp.entity_id, "62.0")
-    hass.states.async_set("sensor.hall_temp", "70.0")
-    hass.states.async_set(
-        "binary_sensor.hall_occ", "off", {"device_class": "occupancy"}
-    )
+    hass.states.async_set(e_hall_t.entity_id, "70.0")
+    hass.states.async_set(e_hall_o.entity_id, "off", {"device_class": "occupancy"})
     for eid in (
         e_ms_climate.entity_id,
         e_ms_temp.entity_id,
         e_orphan_temp.entity_id,
-        "sensor.hall_temp",
-        "binary_sensor.hall_occ",
+        e_hall_t.entity_id,
+        e_hall_o.entity_id,
     ):
         object.__setattr__(hass.states.get(eid), "last_changed", t0)
 
@@ -1260,8 +1269,8 @@ async def test_esphome_onboard_sensor_device_pairing_transitions_and_boot_safety
     space_boot_occ = {
         CONF_ID: "boot_occ",
         CONF_NAME: "Boot Occ",
-        CONF_TEMP_SENSOR: "sensor.hall_temp",
-        CONF_OCCUPANCY_SENSORS: ["binary_sensor.hall_occ"],
+        CONF_TEMP_SENSOR: e_hall_t.entity_id,
+        CONF_OCCUPANCY_SENSORS: [e_hall_o.entity_id],
         CONF_EMITTERS: [],
     }
 
@@ -1300,7 +1309,8 @@ async def test_esphome_onboard_sensor_device_pairing_transitions_and_boot_safety
         assert syn_orphan.temp_uncertainty_f is not None
         assert 2.5 < syn_orphan.temp_uncertainty_f < syn_boot.temp_uncertainty_f
 
-        # 3. Boot-safe OFF occupancy sensor -> neutral (0.0, 0.0) -> 1.0x, NOT phantom 3.0x
+        # 3. Boot-safe OFF occupancy sensor -> neutral (0.0, 0.0) -> 1.0x, NOT phantom 3.0x,
+        # while still reporting `has_occupancy_sensors=True` so UI shows settling instead of unmonitored
         syn_occ = manager.synthesize_space_temp(
             space_boot_occ, outdoor_temp=15.0, now_utc=t0, update_state=True
         )
@@ -1308,6 +1318,9 @@ async def test_esphome_onboard_sensor_device_pairing_transitions_and_boot_safety
         assert hall_room.occupied_certainty == 0.0
         assert hall_room.unoccupied_certainty == 0.0
         assert hall_room.occupancy_factor == pytest.approx(1.0)
+        assert hall_room.has_occupancy_sensors is True
+        assert syn_occ.to_ui_contributions()[0]["has_occupancy_sensors"] is True
+        assert syn_boot.to_ui_contributions()[0]["has_occupancy_sensors"] is False
 
         # 4. Explicit `outdoor_temp=None` must NOT be silently overridden by hass.states["sensor.outdoor_temp"]
         syn_outage = manager.synthesize_space_temp(
@@ -1458,3 +1471,97 @@ async def test_occupancy_classification_unavailable_transition_and_diagnostics_j
         assert post_diag["runtime"]["outdoor_temperature"]["source"] == "unavailable"
         assert post_diag["space_temperature_synthesis"]["den"]["comfort_temp"] is None
         json.dumps(post_diag, allow_nan=False)
+
+
+@pytest.mark.asyncio
+async def test_own_hvac_fusion_entities_ignored_at_runtime_and_conf_sync(hass) -> None:
+    """Own hvac_fusion entities are ignored in synthesis/outdoor failover, and conf setter syncs runtime."""
+    from homeassistant.const import CONF_ID, CONF_NAME
+    from homeassistant.helpers import entity_registry as er
+    from pytest_homeassistant.common import MockConfigEntry
+
+    from custom_components.hvac_fusion import HvacFusionManager
+    from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
+    from custom_components.hvac_fusion.const import (
+        CONF_CONTROL_ENABLED,
+        CONF_ELECTRIC_COST_PER_KWH,
+        CONF_EMITTERS,
+        CONF_OUTDOOR_TEMPERATURE_ENTITY,
+        CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
+        CONF_PRODUCERS,
+        CONF_SPACES,
+        CONF_TARIFFS,
+        CONF_TEMP_SENSOR,
+        CONF_TEMP_SENSORS,
+        DOMAIN,
+        OutdoorTempSource,
+    )
+
+    entry = MockConfigEntry(domain=DOMAIN, title="Inception Guard", data={})
+    entry.add_to_hass(hass)
+    ent_reg = er.async_get(hass)
+    own_crossover = ent_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "own_crossover_uid",
+        suggested_object_id="hvac_fusion_economic_crossover_temperature",
+        config_entry=entry,
+    )
+
+    # Space climate entity registered on manager (even without entity registry entry)
+    hass.states.async_set("climate.den_space", "heat", {"current_temperature": 99.0})
+    hass.states.async_set(own_crossover.entity_id, "41.5")
+    hass.states.async_set("sensor.real_den_temp", "68.5")
+    hass.states.async_set("sensor.real_outdoor", "33.0")
+
+    conf = {
+        CONF_NAME: "Inception Guard",
+        CONF_CONTROL_ENABLED: False,
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: own_crossover.entity_id,
+        CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES: ["sensor.real_outdoor"],
+        CONF_TARIFFS: {CONF_ELECTRIC_COST_PER_KWH: 0.25},
+        CONF_PRODUCERS: {},
+        CONF_SPACES: [
+            {
+                CONF_ID: "den",
+                CONF_NAME: "Den",
+                CONF_TEMP_SENSOR: "climate.den_space",
+                CONF_TEMP_SENSORS: [own_crossover.entity_id, "sensor.real_den_temp"],
+                CONF_EMITTERS: [],
+            }
+        ],
+    }
+
+    manager = HvacFusionManager(hass, conf, entry_id=entry.entry_id)
+    den_climate = HvacFusionSpaceClimate(manager, conf[CONF_SPACES][0])
+    den_climate.entity_id = "climate.den_space"
+    manager.register_space_entity("den", den_climate)
+
+    # 1. Space synthesis ignores both climate.den_space (99°F) and own_crossover (41.5°F)
+    syn = manager.get_space_temp_synthesis(conf[CONF_SPACES][0])
+    assert syn.comfort_temp == pytest.approx(68.5)
+    assert [c.entity_id for room in syn.rooms.values() for c in room.sensors] == [
+        "sensor.real_den_temp"
+    ]
+
+    # 2. Outdoor temp ignores own_crossover and fails over to real_outdoor
+    val, src, eid = manager.resolve_outdoor_temp()
+    assert val == pytest.approx(33.0)
+    assert src == OutdoorTempSource.FALLBACK
+    assert eid == "sensor.real_outdoor"
+
+    # 3. Reassigning manager.conf and aliased dicts stays synchronized with composed engines
+    new_conf = dict(conf)
+    new_conf[CONF_OUTDOOR_TEMPERATURE_ENTITY] = "sensor.real_outdoor"
+    new_conf[CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES] = []
+    manager.conf = new_conf
+    assert manager._sensor_runtime.conf is new_conf
+    val2, src2, eid2 = manager.resolve_outdoor_temp()
+    assert val2 == pytest.approx(33.0)
+    assert src2 == OutdoorTempSource.PRIMARY
+    assert eid2 == "sensor.real_outdoor"
+
+    manager._space_mass_temps = {"den": 67.5}
+    assert manager._cost_tracker.space_mass_temps == {"den": 67.5}
+    manager._emitter_on_state = {}
+    assert manager._sensor_runtime.emitter_on_state == {}

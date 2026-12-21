@@ -1278,6 +1278,13 @@ export class HvacFusionStatusCard extends LitElement {
         >~</span
       >`;
     }
+    if (room.has_occupancy_sensors) {
+      return html`<span
+        class="occ-badge neutral"
+        title="Occupancy settling (neutral weight after restart or sensor unavailable)"
+        >—</span
+      >`;
+    }
     return html`<span class="occ-badge neutral" title="No occupancy sensor in this room">—</span>`;
   }
 

@@ -4134,6 +4134,13 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
         >~</span
       >`;
     }
+    if (room.has_occupancy_sensors) {
+      return b`<span
+        class="occ-badge neutral"
+        title="Occupancy settling (neutral weight after restart or sensor unavailable)"
+        >—</span
+      >`;
+    }
     return b`<span class="occ-badge neutral" title="No occupancy sensor in this room">—</span>`;
   }
   renderSensorContributions(attrs) {

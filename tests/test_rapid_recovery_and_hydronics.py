@@ -579,7 +579,7 @@ async def test_rapid_recovery_service_targeting_and_single_evaluate(
 
     # 1. Area target resolving only to loft -> must NOT broadcast to first_floor
     with patch(
-        "custom_components.hvac_fusion.async_extract_entity_ids",
+        "custom_components.hvac_fusion.services.async_extract_entity_ids",
         new=AsyncMock(return_value={"climate.loft_space"}),
     ):
         await hass.services.async_call(

@@ -1689,3 +1689,113 @@ async def test_temperature_selectors_filter_non_temperature_sensors(
         {"domain": ["light", "switch", "media_player"]},
     ]
     assert in_occ["multiple"] is True
+
+
+@pytest.mark.asyncio
+async def test_entity_selectors_exclude_own_hvac_fusion_entities(
+    hass: HomeAssistant,
+) -> None:
+    """Space climate and diagnostic entities owned by hvac_fusion are excluded from pickers."""
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.hvac_fusion.const import (
+        CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
+        CONF_TEMP_SENSORS,
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="HVAC Fusion",
+        data={
+            CONF_NAME: "HVAC Fusion",
+            CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+            CONF_TARIFFS: {},
+            CONF_PRODUCERS: {"hp1": {CONF_NAME: "HP1", CONF_TYPE: "heat_pump"}},
+            CONF_SPACES: [
+                {
+                    CONF_ID: "lr",
+                    CONF_NAME: "Living Room",
+                    CONF_TEMP_SENSOR: "sensor.lr_temp",
+                    CONF_EMITTERS: [],
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    ent_reg = er.async_get(hass)
+    own_climate = ent_reg.async_get_or_create(
+        "climate",
+        DOMAIN,
+        "lr_space_uid",
+        suggested_object_id="living_room_space",
+        config_entry=entry,
+    )
+    own_sensor = ent_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "crossover_uid",
+        suggested_object_id="hvac_fusion_economic_crossover_temperature",
+        config_entry=entry,
+    )
+    other_climate = ent_reg.async_get_or_create(
+        "climate",
+        "ecobee",
+        "ecobee_lr",
+        suggested_object_id="living_room_ecobee",
+    )
+
+    def _get_selector_cfg(result: dict, field: str) -> dict:
+        for key, val in result["data_schema"].schema.items():
+            if getattr(key, "schema", key) == field:
+                return val.serialize()["selector"]["entity"]
+        raise AssertionError(f"Field {field} not found in schema")
+
+    # 1. Global Settings outdoor pickers exclude own entities
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res_env = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "global_settings"}
+    )
+    for field in (
+        CONF_OUTDOOR_TEMPERATURE_ENTITY,
+        CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
+    ):
+        excluded = _get_selector_cfg(res_env, field)["exclude_entities"]
+        assert own_climate.entity_id in excluded
+        assert own_sensor.entity_id in excluded
+        assert other_climate.entity_id not in excluded
+
+    # 2. Space Edit indoor temp pickers exclude own entities
+    res2 = await hass.config_entries.options.async_init(entry.entry_id)
+    res2 = await hass.config_entries.options.async_configure(
+        res2["flow_id"], {"next_step_id": "spaces_menu"}
+    )
+    res2 = await hass.config_entries.options.async_configure(
+        res2["flow_id"], {"space_action": "lr"}
+    )
+    res2_edit = await hass.config_entries.options.async_configure(
+        res2["flow_id"], {"action": "edit"}
+    )
+    for field in (CONF_TEMP_SENSOR, CONF_TEMP_SENSORS):
+        excluded = _get_selector_cfg(res2_edit, field)["exclude_entities"]
+        assert own_climate.entity_id in excluded
+        assert own_sensor.entity_id in excluded
+        assert other_climate.entity_id not in excluded
+
+    # 3. Emitter Add entity picker excludes own entities
+    res3 = await hass.config_entries.options.async_init(entry.entry_id)
+    res3 = await hass.config_entries.options.async_configure(
+        res3["flow_id"], {"next_step_id": "spaces_menu"}
+    )
+    res3 = await hass.config_entries.options.async_configure(
+        res3["flow_id"], {"space_action": "lr"}
+    )
+    res3 = await hass.config_entries.options.async_configure(
+        res3["flow_id"], {"action": "emitters"}
+    )
+    res3_add = await hass.config_entries.options.async_configure(
+        res3["flow_id"], {"emitter_action": "add"}
+    )
+    emitter_excluded = _get_selector_cfg(res3_add, CONF_ENTITY_ID)["exclude_entities"]
+    assert own_climate.entity_id in emitter_excluded
+    assert other_climate.entity_id not in emitter_excluded

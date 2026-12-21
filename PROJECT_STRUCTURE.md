@@ -31,18 +31,24 @@ hvac-fusion/
 │       │   └── hvac-fusion-cards.js  # Production build of custom Lovelace cards
 │       ├── translations/
 │       │   └── en.json               # English UI translation strings (mirrors strings.json)
-│       ├── __init__.py               # HvacFusionManager: entity setup, state gathering, plan dispatching & cycling
+│       ├── __init__.py               # HvacFusionManager: thin HA coordinator & lifecycle orchestration
 │       ├── climate.py                # HvacFusionSpaceClimate: virtual space climate entities (Tier 2/3)
 │       ├── config_flow.py            # UI Setup & Options Flow (4-menu configuration hub)
-│       ├── const.py                  # Domain constants, enums, configuration keys, and defaults
+│       ├── const.py                  # Pure-Python domain constants, enums, configuration keys, and defaults
+│       ├── cost_tracker.py           # Pure-Python capacity estimation, cost/savings ledger & accumulator
 │       ├── diagnostics.py            # Standard HA Diagnostics download (outdoor provenance, synthesis breakdown)
+│       ├── dispatcher.py             # HA actuation adapter: hydronic zones, mini-split cycling & overshoot standby
 │       ├── frontend_loader.py        # Uncached, version-fingerprinted Lovelace resource auto-loader
 │       ├── icons.json                # Custom icon mapping definitions
 │       ├── manifest.json             # Home Assistant integration manifest & dependency pins
+│       ├── profile_store.py          # Remote/local producer profile catalog fetch, cache & path resolver
 │       ├── sensor.py                 # Diagnostic & advisory sensors (crossover temp, COP, producer states)
+│       ├── sensor_runtime.py         # HA adapter for outdoor failover/repairs & two-stage space temp synthesis
 │       ├── sensor_synthesis.py       # Pure-Python two-stage (Sensors -> Room -> Space) temp synthesis engine
+│       ├── services.py               # HA service registration (schedule lock, comfort boost, rapid recovery)
 │       ├── services.yaml             # Service call schemas
-│       └── strings.json              # Source UI translation strings
+│       ├── strings.json              # Source UI translation strings
+│       └── topology_builder.py       # Pure-Python config-to-SystemTopology builder & hydronic/boiler defaults
 ├── docs/
 │   └── images/                       # Documentation screenshots and visual assets
 │       ├── hvac_fusion_status_card.png
@@ -80,6 +86,7 @@ hvac-fusion/
     ├── test_config_flow.py           # Form navigation, validation, CRUD for producers/spaces/tariffs
     ├── test_cycling.py               # Setpoint clamping detection & hysteresis cycling
     ├── test_manager.py               # Manager lifecycle, topology generation, tariff sensors
+    ├── test_profile_store.py         # Remote profile index fetch, cache hydration & path resolution
     ├── test_rapid_recovery_and_hydronics.py # Rapid all-sources recovery, boiler call-duration ramp, topology defaults
     ├── test_sensor.py                # Diagnostic sensor state and attribute updates
     ├── test_sensor_synthesis.py      # Two-stage space temp synthesis, HA Area grouping, diagnostics & UI
@@ -90,17 +97,19 @@ hvac-fusion/
 
 ## 2. Core Integration Architecture
 
-### A. Coordinator & Manager ([`custom_components/hvac_fusion/__init__.py`](custom_components/hvac_fusion/__init__.py))
-[`HvacFusionManager`](custom_components/hvac_fusion/__init__.py) is the central coordinator running inside Home Assistant:
-* **Topology Construction:** Translates Home Assistant configuration entries into `hvac-crossover`'s `SystemTopology` (producers, delivery units, spaces):
-  * **Emitter Identification & Topology Mapping:** Emitters are assigned deterministic IDs formatted as `{space_id}_{producer_id}_{idx}`.
-  * Each emitter model (`MiniSplitHead`, `HydronicEmitter`, `FurnaceRegister`) explicitly holds its parent `producer_id`.
-  * `HvacFusionManager` maintains runtime maps for actuation (`emitter_entity_map`, `emitter_types`, `emitter_zones`, `emitter_offsets`), while equipment association is queried through `Space.emitters`.
-* **State Gathering:** Collects real-time state from physical sensors and helpers (outdoor temperature, space temperatures, window binary sensors, solar export, and live electric/gas/propane/oil tariff sensors or input numbers).
-* **Evaluation Loop:** Periodically runs `DualFuelCoordinator.evaluate_conditions()` to generate a `DispatchPlan`.
-* **Subsidiary Command Dispatching:** Translates plan directives into physical Home Assistant service calls (`climate.set_hvac_mode`, `climate.set_temperature`), with support for shared boiler secondary space fallback.
-* **Setpoint-Limit Cycling:** Detects when requested setpoints are clamped by a physical thermostat's `min_temp` or `max_temp` limits and runs cycling band hysteresis to maintain comfort without overheating.
-* **Mini-Split Heating Overshoot Standby:** Parks unclamped `HEAT` mini-split heads `OFF` when space temperature exceeds `base_temp + 2.0°F` (re-arming at `base_temp + 1.0°F`, skipped during `RAPID_ALL_SOURCES`) to prevent thermo-off fan bleed on multi-split heads.
+### A. Coordinator, Pure-Python Domain Modules & HA Runtime Adapters
+[`HvacFusionManager`](custom_components/hvac_fusion/__init__.py) in [`__init__.py`](custom_components/hvac_fusion/__init__.py) is the thin Home Assistant lifecycle coordinator, delegating domain math and HA side effects to focused modules separated cleanly along the Home Assistant import boundary:
+
+* **Pure-Python Domain Modules (zero `homeassistant` imports — extractable to a standalone library):**
+  * [`const.py`](custom_components/hvac_fusion/const.py): Domain constants, enums (`TempSensorKind`, `OutdoorTempSource`, `OccupancySensorKind`, `EmitterConfigType`, etc.), configuration keys, and defaults.
+  * [`topology_builder.py`](custom_components/hvac_fusion/topology_builder.py): Translates config dicts into `hvac-crossover`'s `SystemTopology` (producers, modulating boiler defaults, hydronic elements & GPM, and deterministic `{space_id}_{producer_id}_{idx}` emitter IDs) plus runtime lookup maps (`emitter_entity_map`, `emitter_types`, `emitter_zones`, `emitter_offsets`).
+  * [`sensor_synthesis.py`](custom_components/hvac_fusion/sensor_synthesis.py): Two-stage (Sensors → Room → Space) temperature synthesis engine with asymmetric off-emitter confidence intervals and dual-scale occupancy weighting.
+  * [`cost_tracker.py`](custom_components/hvac_fusion/cost_tracker.py): Emitter BTU capacity estimation and hourly/cumulative cost & savings ledger (`CostTracker`) operating on plain-Python telemetry inputs.
+* **Home Assistant Runtime Adapters:**
+  * [`sensor_runtime.py`](custom_components/hvac_fusion/sensor_runtime.py): `SpaceAndOutdoorSensorRuntime` — resolves HA entity/device/area registries, filters out own `hvac_fusion` entities to prevent recursive feedback, runs outdoor temperature failover with TTL cache and HA repair issues, tracks emitter airflow transitions, and invokes `sensor_synthesis.py`.
+  * [`dispatcher.py`](custom_components/hvac_fusion/dispatcher.py): Translates `DispatchPlan` directives into physical `climate.set_hvac_mode` / `climate.set_temperature` calls, shared boiler secondary space fallback, setpoint-limit hysteresis cycling, and mini-split heating overshoot standby (`base_temp + 2.0°F` off / `+ 1.0°F` re-arm, skipped during `RAPID_ALL_SOURCES`).
+  * [`services.py`](custom_components/hvac_fusion/services.py): Registers integration services (`acquire_schedule_lock`, `release_schedule_lock`, `comfort_boost`, `clear_comfort_boost`, `register_space_preset`, `unregister_space_preset`, `rapid_recovery`).
+* **Evaluation Loop ([`__init__.py`](custom_components/hvac_fusion/__init__.py)):** Collects real-time state (window binary sensors, solar export, live electric/gas/propane/oil tariff sensors, schedule presets), invokes `DualFuelCoordinator.evaluate(snapshot)`, updates `CostTracker`, dispatches physical commands via `dispatcher.py`, and notifies virtual space climate and diagnostic sensor entities.
 
 ### B. Virtual Space Climate Entity ([`custom_components/hvac_fusion/climate.py`](custom_components/hvac_fusion/climate.py))
 Each living space configured in HVAC Fusion is exposed as a virtual `climate` entity ([`HvacFusionSpaceClimate`](custom_components/hvac_fusion/climate.py)):
