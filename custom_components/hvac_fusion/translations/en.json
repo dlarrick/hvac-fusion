@@ -95,11 +95,15 @@
           },
           "policies_section": {
             "name": "Operational Policies",
-            "description": "Coordinator execution frequency, cycling hysteresis band, and control actuation.",
+            "description": "Coordinator execution frequency, cycling hysteresis band, setpoint adjustment limits, and control actuation.",
             "data": {
               "control_enabled": "Enable Physical Control (Uncheck for Dry-Run mode)",
               "cycling_band_deg": "Setpoint Cycling Band (°F)",
+              "max_comfort_boost_f": "Max Comfort Boost & Sensor Compensation (°F)",
               "evaluation_interval_minutes": "Evaluation Interval (minutes)"
+            },
+            "data_description": {
+              "max_comfort_boost_f": "Maximum ±°F cap shared by temporary Comfort Boost stacking and closed-loop physical emitter sensor compensation (set to 0 to disable both)."
             }
           }
         },
@@ -115,6 +119,7 @@
           "heat_pump_safety_band_f": "Heat Pump Low Ambient Safety Band (°F)",
           "control_enabled": "Enable Physical Control (Uncheck for Dry-Run mode)",
           "cycling_band_deg": "Setpoint Cycling Band (°F)",
+          "max_comfort_boost_f": "Max Comfort Boost & Sensor Compensation (°F)",
           "evaluation_interval_minutes": "Evaluation Interval (minutes)"
         }
       },

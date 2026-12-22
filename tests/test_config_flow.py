@@ -21,6 +21,7 @@ from custom_components.hvac_fusion.const import (
     CONF_GAS_COST_PER_THERM,
     CONF_GAS_RATE_SENSOR,
     CONF_HEAT_PUMP_SAFETY_BAND_F,
+    CONF_MAX_COMFORT_BOOST_F,
     CONF_NOMINAL_BTU,
     CONF_OFFSET,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
@@ -211,6 +212,7 @@ async def test_options_flow_policies_menu(hass: HomeAssistant) -> None:
             "policies_section": {
                 CONF_CONTROL_ENABLED: True,
                 CONF_CYCLING_BAND: 3.0,
+                CONF_MAX_COMFORT_BOOST_F: 4.0,
                 CONF_EVALUATION_INTERVAL_MINUTES: 10,
             },
         },
@@ -225,6 +227,7 @@ async def test_options_flow_policies_menu(hass: HomeAssistant) -> None:
     assert result["type"] is data_entry_flow.FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_CONTROL_ENABLED] is True
     assert result["data"][CONF_CYCLING_BAND] == 3.0
+    assert result["data"][CONF_MAX_COMFORT_BOOST_F] == 4.0
     assert result["data"][CONF_EVALUATION_INTERVAL_MINUTES] == 10
 
 
