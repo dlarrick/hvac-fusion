@@ -15,11 +15,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DEFAULT_PROFILES_BASE_URL, DOMAIN
+from .profile_validator import validate_producer_profile
 
 _LOGGER = logging.getLogger(__name__)
 
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
 _DEFAULT_URL_TEMPLATE = "producers/{id}.json"
+CUSTOM_PROFILE_PREFIX = "custom/"
 
 
 def normalize_profile_id(profile_str: str) -> str:
@@ -35,6 +37,11 @@ def normalize_profile_id(profile_str: str) -> str:
 def is_bundled_generic_profile(profile_str: str) -> bool:
     """Return True if the profile refers to a built-in generic/ fallback."""
     return normalize_profile_id(profile_str).startswith("generic/")
+
+
+def is_custom_profile(profile_str: str) -> bool:
+    """Return True if the profile refers to a locally saved custom/ profile."""
+    return normalize_profile_id(profile_str).startswith(CUSTOM_PROFILE_PREFIX)
 
 
 def get_profile_cache_dir(hass: HomeAssistant | None) -> Path | None:
@@ -75,9 +82,23 @@ def resolve_profile_path(profile_str: str, hass: HomeAssistant | None = None) ->
     cache_dir = get_profile_cache_dir(hass)
     if cache_dir is not None:
         profile_id = normalize_profile_id(profile_str)
-        cached_path = cache_dir / "producers" / f"{profile_id}.json"
-        if cached_path.exists():
-            return str(cached_path)
+        if profile_id.startswith(CUSTOM_PROFILE_PREFIX):
+            rel_custom = profile_id[len(CUSTOM_PROFILE_PREFIX) :]
+            custom_root = (cache_dir / "custom").resolve()
+            custom_path = cache_dir / "custom" / f"{rel_custom}.json"
+            if (
+                custom_path.resolve().is_relative_to(custom_root)
+                and custom_path.is_file()
+            ):
+                return str(custom_path)
+        else:
+            producers_root = (cache_dir / "producers").resolve()
+            cached_path = cache_dir / "producers" / f"{profile_id}.json"
+            if (
+                cached_path.resolve().is_relative_to(producers_root)
+                and cached_path.is_file()
+            ):
+                return str(cached_path)
 
     if os.path.exists(profile_str):
         return profile_str
@@ -139,7 +160,11 @@ async def _fetch_with_etag(
         if resp.status == 304:
             return 304, None, new_etag or etag
         if resp.status == 200:
-            return 200, await resp.text(), new_etag
+            try:
+                text = await resp.text(encoding="utf-8")
+            except TypeError:
+                text = await resp.text()
+            return 200, text, new_etag
         return resp.status, None, None
 
 
@@ -264,6 +289,114 @@ async def async_fetch_remote_index(
     return []
 
 
+def _scan_custom_profiles_sync(custom_dir: Path) -> list[dict[str, Any]]:
+    """Synchronously scan locally saved custom/<make>/<model>.json profiles."""
+    if not custom_dir.is_dir():
+        return []
+    resolved_root = custom_dir.resolve()
+    entries: list[dict[str, Any]] = []
+    for path in sorted(custom_dir.rglob("*.json")):
+        if path.is_symlink():
+            continue
+        try:
+            if not path.resolve().is_relative_to(resolved_root):
+                continue
+            rel = path.relative_to(custom_dir)
+            if len(rel.parts) != 2:
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+
+        profile_rel = rel.with_suffix("").as_posix()
+        profile_value = f"{CUSTOM_PROFILE_PREFIX}{profile_rel}.json"
+        make = str(data.get("make") or "")
+        series = str(data.get("series") or "")
+        model = str(data.get("model") or "")
+        raw_type = str(data.get("producer_type") or "")
+        fuel = str(data.get("fuel_type") or "")
+
+        parts = [p for p in (make, model or series) if p]
+        label = " ".join(parts) if parts else profile_rel
+        if fuel and fuel != "electric":
+            label += f" ({fuel.replace('_', ' ').title()}, Custom)"
+        else:
+            label += " (Custom)"
+
+        entries.append(
+            {
+                "value": profile_value,
+                "label": label,
+                "category": _map_producer_category(raw_type),
+                "make": make,
+                "series": series,
+                "model": model,
+                "fuel": fuel,
+                "custom": True,
+            }
+        )
+    return entries
+
+
+async def async_list_custom_profiles(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Return metadata entries for all locally saved custom producer profiles."""
+    cache_dir = get_profile_cache_dir(hass)
+    if cache_dir is None:
+        return []
+    return await hass.async_add_executor_job(
+        _scan_custom_profiles_sync, cache_dir / "custom"
+    )
+
+
+def _save_custom_profile_sync(
+    cache_dir: Path,
+    manufacturer_slug: str,
+    model_slug: str,
+    formatted: str,
+) -> tuple[Path, bool]:
+    """Atomically verify containment and write a custom profile on the executor."""
+    custom_root = (cache_dir / "custom").resolve()
+    target_path = cache_dir / "custom" / manufacturer_slug / f"{model_slug}.json"
+    if target_path.is_symlink() or not target_path.resolve().is_relative_to(
+        custom_root
+    ):
+        raise ValueError("Resolved custom profile path escapes storage directory.")
+    overwrote = target_path.is_file()
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(formatted, encoding="utf-8")
+    return target_path, overwrote
+
+
+async def async_save_custom_profile(
+    hass: HomeAssistant,
+    manufacturer_slug: str,
+    model_slug: str,
+    profile_data: dict[str, Any],
+) -> tuple[str, Path, bool]:
+    """Validate and save a custom v1 producer profile under .storage/hvac_fusion/profiles/custom/."""
+    errors = validate_producer_profile(profile_data, manufacturer_slug, model_slug)
+    if errors:
+        raise ValueError("; ".join(errors))
+
+    cache_dir = get_profile_cache_dir(hass)
+    if cache_dir is None:
+        raise RuntimeError("Home Assistant storage path is unavailable.")
+
+    formatted = json.dumps(profile_data, indent=2, ensure_ascii=False) + "\n"
+    target_path, overwrote = await hass.async_add_executor_job(
+        _save_custom_profile_sync,
+        cache_dir,
+        manufacturer_slug,
+        model_slug,
+        formatted,
+    )
+    profile_id = f"{CUSTOM_PROFILE_PREFIX}{manufacturer_slug}/{model_slug}.json"
+    _LOGGER.info("Saved custom producer profile %s to %s", profile_id, target_path)
+    return profile_id, target_path, overwrote
+
+
 async def async_ensure_profiles(
     hass: HomeAssistant,
     profile_names: list[str],
@@ -282,6 +415,7 @@ async def async_ensure_profiles(
             and p != "none"
             and not os.path.isabs(p)
             and not is_bundled_generic_profile(p)
+            and not is_custom_profile(p)
         }
     )
     if not remote_ids:

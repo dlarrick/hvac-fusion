@@ -75,7 +75,11 @@ from .const import (
     DOMAIN,
     MAX_COMFORT_BOOST_LIMIT_F,
 )
-from .profile_store import async_fetch_remote_index, normalize_profile_id
+from .profile_store import (
+    async_fetch_remote_index,
+    async_list_custom_profiles,
+    normalize_profile_id,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -270,18 +274,19 @@ async def async_get_available_producer_profiles(
     hass: HomeAssistant,
     category: str | None = None,
 ) -> list[dict[str, str]]:
-    """Asynchronously return bundled generic + remote producer profile choices."""
+    """Asynchronously return bundled generic + custom + remote producer profile choices."""
     global _PROFILES_CACHE
     if _PROFILES_CACHE is None:
         _PROFILES_CACHE = await hass.async_add_executor_job(_scan_profiles_sync)
 
+    custom_profiles = await async_list_custom_profiles(hass)
     remote_profiles = await async_fetch_remote_index(hass)
-    if not remote_profiles:
+    if not custom_profiles and not remote_profiles:
         return _filter_profiles(_PROFILES_CACHE, category)
 
     merged: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for p in [*_PROFILES_CACHE, *remote_profiles]:
+    for p in [*_PROFILES_CACHE, *custom_profiles, *remote_profiles]:
         norm_id = normalize_profile_id(str(p.get("value", "")))
         if norm_id and norm_id not in seen:
             seen.add(norm_id)
