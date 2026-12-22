@@ -41,6 +41,7 @@ from .const import (
     CONF_HAS_OUTDOOR_RESET,
     CONF_HEAT_PUMP_SAFETY_BAND_F,
     CONF_HYDRONIC_TYPE,
+    CONF_MAX_COMFORT_BOOST_F,
     CONF_NOMINAL_BTU,
     CONF_OCCUPANCY_SENSORS,
     CONF_OFFSET,
@@ -69,8 +70,10 @@ from .const import (
     DEFAULT_ENVELOPE_SCORE,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+    DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_THERMAL_MASS,
     DOMAIN,
+    MAX_COMFORT_BOOST_LIMIT_F,
 )
 from .profile_store import async_fetch_remote_index, normalize_profile_id
 
@@ -626,6 +629,10 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 self._options[CONF_CONTROL_ENABLED] = pol_sec[CONF_CONTROL_ENABLED]
             if CONF_CYCLING_BAND in pol_sec:
                 self._options[CONF_CYCLING_BAND] = float(pol_sec[CONF_CYCLING_BAND])
+            if CONF_MAX_COMFORT_BOOST_F in pol_sec:
+                self._options[CONF_MAX_COMFORT_BOOST_F] = float(
+                    pol_sec[CONF_MAX_COMFORT_BOOST_F]
+                )
             if CONF_EVALUATION_INTERVAL_MINUTES in pol_sec:
                 self._options[CONF_EVALUATION_INTERVAL_MINUTES] = int(
                     pol_sec[CONF_EVALUATION_INTERVAL_MINUTES]
@@ -832,6 +839,19 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                         selector.NumberSelectorConfig(
                             min=0.5,
                             max=10.0,
+                            step=0.5,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_MAX_COMFORT_BOOST_F,
+                        default=self._options.get(
+                            CONF_MAX_COMFORT_BOOST_F, DEFAULT_MAX_COMFORT_BOOST_F
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0.0,
+                            max=MAX_COMFORT_BOOST_LIMIT_F,
                             step=0.5,
                             mode=selector.NumberSelectorMode.BOX,
                         )

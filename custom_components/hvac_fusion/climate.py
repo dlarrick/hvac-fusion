@@ -49,8 +49,10 @@ from .const import (
     CONF_TYPE,
     DEFAULT_COOL_TO,
     DEFAULT_HEAT_TO,
+    DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_RAPID_RECOVERY_DURATION_MINUTES,
     DOMAIN,
+    MAX_COMFORT_BOOST_LIMIT_F,
     PRESET_MANUAL,
 )
 from .sensor_synthesis import SpaceTempSynthesis
@@ -361,9 +363,27 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         return features
 
     @property
+    def _max_comfort_boost_f(self) -> float:
+        """Return configured ±°F comfort boost cap clamped to [0.0, MAX_COMFORT_BOOST_LIMIT_F]."""
+        raw_cap = getattr(
+            self._manager, "max_comfort_boost_f", DEFAULT_MAX_COMFORT_BOOST_F
+        )
+        if (
+            isinstance(raw_cap, (int, float))
+            and not isinstance(raw_cap, bool)
+            and math.isfinite(float(raw_cap))
+        ):
+            return max(0.0, min(MAX_COMFORT_BOOST_LIMIT_F, float(raw_cap)))
+        return DEFAULT_MAX_COMFORT_BOOST_F
+
+    @property
     def boost_active(self) -> bool:
         """Returns True if a comfort boost is currently active."""
-        if not self._boost_start_time or not self._boost_end_time:
+        if (
+            not self._boost_start_time
+            or not self._boost_end_time
+            or self._max_comfort_boost_f < 0.1
+        ):
             return False
         now = dt_util.utcnow()
         return self._boost_start_time <= now < self._boost_end_time
@@ -385,21 +405,23 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
 
     @property
     def boost_current_offset(self) -> float:
-        """Returns current temperature shift in °F taking linear decay into account."""
+        """Returns current temperature shift in °F taking linear decay and cap into account."""
         if (
             not self.boost_active
             or not self._boost_start_time
             or not self._boost_end_time
         ):
             return 0.0
+        max_boost = self._max_comfort_boost_f
+        effective_delta = max(-max_boost, min(max_boost, self._boost_delta_f))
         if not self._boost_decay:
-            return self._boost_delta_f
+            return round(effective_delta, 1)
 
         now = dt_util.utcnow()
         total_sec = (self._boost_end_time - self._boost_start_time).total_seconds()
         rem_sec = max(0.0, (self._boost_end_time - now).total_seconds())
         fraction = rem_sec / total_sec if total_sec > 0 else 0.0
-        return round(self._boost_delta_f * fraction, 1)
+        return round(effective_delta * fraction, 1)
 
     @property
     def current_boost(self) -> float:
@@ -945,7 +967,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         duration_minutes: int = 120,
         decay: bool = True,
     ) -> None:
-        """Apply temporary comfort boost with stacking up to ±5.0°F."""
+        """Apply temporary comfort boost with stacking up to ±max_comfort_boost_f."""
         sign = 1.0 if str(feeling).lower() == "too_cold" else -1.0
         requested_delta = abs(float(delta_f)) * sign
 
@@ -953,8 +975,9 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         current = self.boost_current_offset if self.boost_active else 0.0
         new_total_delta = current + requested_delta
 
-        # Cap at ±5.0°F
-        clamped_delta = max(-5.0, min(5.0, round(new_total_delta, 1)))
+        # Cap at ±configured max_comfort_boost_f (default ±5.0°F)
+        max_boost = self._max_comfort_boost_f
+        clamped_delta = max(-max_boost, min(max_boost, round(new_total_delta, 1)))
 
         if abs(clamped_delta) < 0.1:
             await self.async_clear_comfort_boost()

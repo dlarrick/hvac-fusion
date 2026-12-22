@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -65,6 +66,7 @@ from .const import (
     CONF_FUEL_TYPE,
     CONF_GAS_COST_PER_THERM,
     CONF_GAS_RATE_SENSOR,
+    CONF_MAX_COMFORT_BOOST_F,
     CONF_MIN_FIRE_BTU,
     CONF_NOMINAL_BTU,
     CONF_OCCUPANCY_SENSORS,
@@ -98,8 +100,10 @@ from .const import (
     DEFAULT_CYCLING_BAND,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
     DEFAULT_HEAT_TO,
+    DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_PROFILES_BASE_URL,
     DOMAIN,
+    MAX_COMFORT_BOOST_LIMIT_F,
     PROFILE_REVALIDATE_INTERVAL_SECONDS,
     EmitterConfigType,
     OccupancySensorKind,
@@ -219,6 +223,13 @@ CONFIG_SCHEMA = vol.Schema(
                     default=DEFAULT_CYCLING_BAND,
                 ): vol.Coerce(float),
                 vol.Optional(
+                    CONF_MAX_COMFORT_BOOST_F,
+                    default=DEFAULT_MAX_COMFORT_BOOST_F,
+                ): vol.All(
+                    vol.Coerce(float),
+                    vol.Range(min=0.0, max=MAX_COMFORT_BOOST_LIMIT_F),
+                ),
+                vol.Optional(
                     CONF_EVALUATION_INTERVAL_MINUTES,
                     default=DEFAULT_EVALUATION_INTERVAL_MINUTES,
                 ): cv.positive_int,
@@ -263,9 +274,20 @@ class HvacFusionManager:
         self.cycling_band: float = float(
             conf.get(CONF_CYCLING_BAND, DEFAULT_CYCLING_BAND)
         )
+        raw_max_boost = safe_float(
+            conf.get(CONF_MAX_COMFORT_BOOST_F),
+            DEFAULT_MAX_COMFORT_BOOST_F,
+            CONF_MAX_COMFORT_BOOST_F,
+        )
+        self.max_comfort_boost_f: float = (
+            max(0.0, min(MAX_COMFORT_BOOST_LIMIT_F, raw_max_boost))
+            if raw_max_boost is not None and math.isfinite(raw_max_boost)
+            else DEFAULT_MAX_COMFORT_BOOST_F
+        )
         self._cycling_state: dict[str, bool] = {}
         self._cycling_logged: set[str] = set()
         self._overshoot_standby: set[str] = set()
+        self._emitter_compensation: dict[str, dict[str, Any]] = {}
 
         self.topology: SystemTopology | None = None
         self.tariffs: TariffSchedule | None = None

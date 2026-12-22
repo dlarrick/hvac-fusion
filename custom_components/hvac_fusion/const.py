@@ -58,6 +58,18 @@ class OccupancySensorKind(StrEnum):
     SUPPLEMENTAL = "supplemental"
 
 
+class SensorCompensationFallbackReason(StrEnum):
+    """Reason closed-loop emitter sensor compensation reverted to base setpoint."""
+
+    NO_SPACE_CONFIG = "no_space_config"
+    SYNTHESIS_UNAVAILABLE = "synthesis_unavailable"
+    DEGRADED_SYNTHESIS = "degraded_synthesis"
+    EMITTER_STATE_UNAVAILABLE = "emitter_state_unavailable"
+    EMITTER_TEMP_UNAVAILABLE = "emitter_temp_unavailable"
+    MINI_SPLIT_OFF_UNPURGED = "mini_split_off_unpurged"
+    COMPENSATION_ERROR = "compensation_error"
+
+
 CONF_OUTDOOR_TEMPERATURE_ENTITY = "outdoor_temperature_entity"
 CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES = "outdoor_temperature_fallback_entities"
 CONF_SOLAR_EXPORT_ENTITY = "solar_export_entity"
@@ -163,6 +175,12 @@ DEFAULT_EVALUATION_INTERVAL_MINUTES = 5
 
 CONF_CYCLING_BAND = "cycling_band_deg"
 DEFAULT_CYCLING_BAND = 2.0
+
+CONF_MAX_COMFORT_BOOST_F = "max_comfort_boost_f"
+DEFAULT_MAX_COMFORT_BOOST_F = 5.0
+MAX_COMFORT_BOOST_LIMIT_F = 10.0
+SENSOR_COMPENSATION_HYSTERESIS_RATIO = 0.6
+DEFAULT_TARGET_TEMP_STEP_F = 1.0
 
 CONF_PRESETS = "presets"
 PRESET_MANUAL = "manual"

@@ -73,6 +73,7 @@ async def async_get_config_entry_diagnostics(
             "configured_entities": manager.outdoor_temperature_entities,
         },
         "cost_estimates": dict(manager.cost_estimates),
+        "emitter_compensation": dict(getattr(manager, "_emitter_compensation", {})),
         "plan_diagnostics": plan_diag,
     }
     payload["space_temperature_synthesis"] = spaces_synthesis

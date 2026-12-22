@@ -60,12 +60,12 @@ comfort_boost:
               value: too_hot
     delta_f:
       name: Delta (°F)
-      description: Setpoint shift magnitude in °F (stacks up to ±5.0°F).
+      description: Setpoint shift magnitude in °F (stacks up to the configured max comfort boost cap, default ±5.0°F).
       default: 2.0
       selector:
         number:
           min: 0.5
-          max: 5.0
+          max: 10.0
           step: 0.5
           unit_of_measurement: "°F"
     duration_minutes:

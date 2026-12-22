@@ -352,3 +352,37 @@ async def test_services_comfort_boost_routing(hass: HomeAssistant):
     )
 
     space_mock.async_clear_comfort_boost.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_comfort_boost_honors_configurable_cap(mock_manager, space_climate):
+    """Comfort boost stacking respects manager.max_comfort_boost_f (including 0.0)."""
+    from datetime import UTC
+
+    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
+    mock_manager.max_comfort_boost_f = 3.0
+
+    with patch("homeassistant.util.dt.utcnow", return_value=now):
+        await space_climate.async_comfort_boost(feeling="too_cold", delta_f=2.0)
+        assert space_climate.boost_current_offset == 2.0
+        await space_climate.async_comfort_boost(feeling="too_cold", delta_f=2.0)
+        assert space_climate.boost_current_offset == 3.0
+
+        # Setting cap to 0.0 clears/prevents any boost
+        mock_manager.max_comfort_boost_f = 0.0
+        await space_climate.async_comfort_boost(feeling="too_cold", delta_f=2.0)
+        assert space_climate.boost_active is False
+        assert space_climate.boost_current_offset == 0.0
+
+        # Lowering cap dynamically clamps an already-active restored boost immediately
+        mock_manager.max_comfort_boost_f = 5.0
+        await space_climate.async_comfort_boost(
+            feeling="too_cold", delta_f=5.0, decay=False
+        )
+        assert space_climate.boost_current_offset == 5.0
+        mock_manager.max_comfort_boost_f = 2.0
+        assert space_climate.boost_active is True
+        assert space_climate.boost_current_offset == 2.0
+        mock_manager.max_comfort_boost_f = 0.0
+        assert space_climate.boost_active is False
+        assert space_climate.boost_current_offset == 0.0

@@ -663,3 +663,687 @@ async def test_m3_l3_prefix_space_isolation_standby_clearing_and_climate_action(
     )
     await manager._dispatch_subsidiary_commands(plan, dry_run=False)
     assert e_master not in manager._overshoot_standby
+
+
+@pytest.mark.asyncio
+async def test_hydronic_closed_loop_compensation_positive_negative_and_off_turn_on(
+    mock_hass, basic_config
+):
+    """Hydronic thermostat compensates immediately (even from off) for occupied-room mismatch."""
+    from hvac_crossover import (
+        HydronicEmitter,
+        ModulatingBoilerProducer,
+        ProducerDirective,
+        Space,
+        SystemTopology,
+    )
+
+    from custom_components.hvac_fusion.const import CONF_MAX_COMFORT_BOOST_F
+
+    conf = {**basic_config, CONF_MAX_COMFORT_BOOST_F: 5.0}
+    manager = HvacFusionManager(mock_hass, conf)
+    hyd_id = "living_room_boiler_1"
+    manager.emitter_entity_map[hyd_id] = "climate.lr_hydronic"
+    manager.emitter_types[hyd_id] = "hydronic"
+    manager.emitter_zones[hyd_id] = "z1"
+    boiler = ModulatingBoilerProducer(id="boiler", name="Boiler", nominal_btu=100000.0)
+    sp = Space(
+        id="living_room",
+        name="Living Room",
+        emitters=[HydronicEmitter(id=hyd_id, producer_id="boiler", zone_id="z1")],
+    )
+    manager.topology = SystemTopology(producers=[boiler], spaces=[sp])
+
+    # Occupied room drives comfort_temp = 66.5°F, target = 69.0°F, Ecobee in dining room reads 71.0°F (and is currently OFF)
+    state_box = {
+        "space": "66.5",
+        "hyd_mode": "off",
+        "hyd_curr_temp": 71.0,
+        "hyd_target": 65.0,
+    }
+
+    def states_get(entity_id):
+        if entity_id == "sensor.lr_temp":
+            return make_state(state_box["space"])
+        if entity_id == "climate.lr_hydronic":
+            return make_state(
+                state_box["hyd_mode"],
+                {
+                    "min_temp": 45.0,
+                    "max_temp": 85.0,
+                    "current_temperature": state_box["hyd_curr_temp"],
+                    "temperature": state_box["hyd_target"],
+                    "target_temp_step": 1.0,
+                },
+            )
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    plan = MagicMock()
+    plan.producer_directives = {
+        "boiler": ProducerDirective(
+            producer_id="boiler",
+            operational_mode=LibHvacMode.HEAT,
+            is_active=True,
+            active_zones=["z1"],
+        )
+    }
+    plan.space_directives = {
+        "living_room": SpaceDirective(
+            space_id="living_room",
+            action=LibHvacAction.HEATING,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=69.0,
+            active_delivery_unit_ids=[hyd_id],
+        )
+    }
+
+    # 1. Positive compensation from OFF: 69.0 + (71.0 - 66.5) = 73.5 -> quantized 74.0
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {
+            "entity_id": "climate.lr_hydronic",
+            "temperature": 74.0,
+            "hvac_mode": "heat",
+        },
+        blocking=True,
+    )
+    assert manager._emitter_compensation[hyd_id]["commanded_temp_f"] == 74.0
+    assert manager._emitter_compensation[hyd_id]["compensation_f"] == 5.0
+    assert manager._emitter_compensation[hyd_id]["fallback_reason"] is None
+
+    # 2. Negative compensation when occupied room is warm (70.0°F) and hallway thermostat is cold (66.0°F):
+    #    69.0 + (66.0 - 70.0) = 65.0 -> thermostat stays idle instead of overheating occupied room
+    state_box.update(
+        {"space": "70.0", "hyd_mode": "heat", "hyd_curr_temp": 66.0, "hyd_target": 74.0}
+    )
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {
+            "entity_id": "climate.lr_hydronic",
+            "temperature": 65.0,
+            "hvac_mode": "heat",
+        },
+        blocking=True,
+    )
+    assert manager._emitter_compensation[hyd_id]["compensation_f"] == -4.0
+
+    # 3. Cap enforcement: emitter 77.0 vs space 66.0 (+11°F raw delta) clamps to +5.0°F -> 74.0
+    state_box.update({"space": "66.0", "hyd_curr_temp": 77.0, "hyd_target": 65.0})
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {
+            "entity_id": "climate.lr_hydronic",
+            "temperature": 74.0,
+            "hvac_mode": "heat",
+        },
+        blocking=True,
+    )
+    assert manager._emitter_compensation[hyd_id]["compensation_f"] == 5.0
+
+    # 4. Turning OFF clears compensation telemetry
+    plan.producer_directives["boiler"].active_zones = []
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert hyd_id not in manager._emitter_compensation
+
+
+@pytest.mark.asyncio
+async def test_mini_split_compensation_turn_on_guard_hysteresis_and_custom_cap(
+    mock_hass, basic_config
+):
+    """Mini-split skips compensation on off->on turn-on, applies hysteresis & step, and honors custom cap."""
+    from custom_components.hvac_fusion.const import (
+        CONF_MAX_COMFORT_BOOST_F,
+        SensorCompensationFallbackReason,
+    )
+
+    conf = {**basic_config, CONF_MAX_COMFORT_BOOST_F: 3.0}
+    manager = HvacFusionManager(mock_hass, conf)
+    ms_id = "living_room_heatpump_0"
+    manager.emitter_entity_map[ms_id] = "climate.lr_minisplit"
+    manager.emitter_types[ms_id] = "mini_split"
+
+    state_box = {
+        "space": "67.0",
+        "mode": "off",
+        "curr_temp": 60.0,  # Cold-soaked while OFF
+        "target": 68.0,
+        "step": 1.0,
+    }
+
+    def states_get(entity_id):
+        if entity_id == "sensor.lr_temp":
+            return make_state(state_box["space"])
+        if entity_id == "climate.lr_minisplit":
+            return make_state(
+                state_box["mode"],
+                {
+                    "min_temp": 61.0,
+                    "max_temp": 86.0,
+                    "current_temperature": state_box["curr_temp"],
+                    "temperature": state_box["target"],
+                    "target_temp_step": state_box["step"],
+                },
+            )
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    plan = MagicMock()
+    plan.producer_directives = {}
+    plan.space_directives = {
+        "living_room": SpaceDirective(
+            space_id="living_room",
+            action=LibHvacAction.HEATING,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=68.0,
+            active_delivery_unit_ids=[ms_id],
+        )
+    }
+
+    # 1. OFF -> HEAT turn-on guard: reverts to base 68.0°F despite cold-soaked 60.0°F thermistor
+    state_box["target"] = 65.0
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 68.0},
+        blocking=True,
+    )
+    assert (
+        manager._emitter_compensation[ms_id]["fallback_reason"]
+        == SensorCompensationFallbackReason.MINI_SPLIT_OFF_UNPURGED.value
+    )
+
+    # 2. Now running in HEAT with purged thermistor at 73.0°F (+6°F raw delta) -> capped at custom ±3.0°F -> 71.0°F
+    state_box.update({"mode": "heat", "curr_temp": 73.0, "target": 68.0})
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 71.0},
+        blocking=True,
+    )
+    assert manager._emitter_compensation[ms_id]["compensation_f"] == 3.0
+
+    # 3. Anti-chatter hysteresis (step=1.0 -> hysteresis=0.6):
+    #    curr_target=71.0, raw_compensated=70.45 (diff 0.55 < 0.6) -> holds 71.0, zero service calls
+    state_box.update({"space": "67.0", "curr_temp": 69.45, "target": 71.0})
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_not_called()
+    assert manager._emitter_compensation[ms_id]["commanded_temp_f"] == 71.0
+
+    #    raw_compensated=70.35 (diff 0.65 >= 0.6) -> steps down cleanly to 70.0
+    state_box.update({"curr_temp": 69.35})
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 70.0},
+        blocking=True,
+    )
+
+    # 4. Half-degree target_temp_step support (step=0.5 -> hysteresis=0.3)
+    state_box.update({"step": 0.5, "space": "67.0", "curr_temp": 69.4, "target": 70.0})
+    # raw_compensated = 68.0 + 2.4 = 70.4 (diff 0.4 >= 0.3) -> 70.5
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 70.5},
+        blocking=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_compensation_failsafe_reverts_and_hardware_clamp_does_not_false_cycle(
+    mock_hass, basic_config
+):
+    """Degraded synthesis reverts to base target; compensated hit on min_temp clamps without false cycling."""
+    from custom_components.hvac_fusion.const import SensorCompensationFallbackReason
+    from custom_components.hvac_fusion.sensor_synthesis import SpaceTempSynthesis
+
+    manager = HvacFusionManager(mock_hass, basic_config)
+    ms_id = "living_room_heatpump_0"
+    manager.emitter_entity_map[ms_id] = "climate.lr_minisplit"
+    manager.emitter_types[ms_id] = "mini_split"
+
+    # Base target 63.0 is NOT clamped (min_temp=61.0), but emitter reads 60.0 vs space 63.5 (-3.5°F) ->
+    # raw_compensated = 59.5 -> clamps to min_temp=61.0 WITHOUT entering clamping-cycling!
+    state_box = {"target": 63.0}
+
+    def states_get(entity_id):
+        if entity_id == "sensor.lr_temp":
+            return make_state("63.5")
+        if entity_id == "climate.lr_minisplit":
+            return make_state(
+                "heat",
+                {
+                    "min_temp": 61.0,
+                    "max_temp": 86.0,
+                    "current_temperature": 60.0,
+                    "temperature": state_box["target"],
+                },
+            )
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    plan = MagicMock()
+    plan.producer_directives = {}
+    plan.space_directives = {
+        "living_room": SpaceDirective(
+            space_id="living_room",
+            action=LibHvacAction.HEATING,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=63.0,
+            active_delivery_unit_ids=[ms_id],
+        )
+    }
+
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert ms_id not in manager._cycling_state
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 61.0},
+        blocking=True,
+    )
+
+    # Degraded synthesis -> actively reverts physical emitter from 61.0 back to base 63.0°F
+    state_box["target"] = 61.0
+    manager._space_temp_syntheses["living_room"] = SpaceTempSynthesis(
+        comfort_temp=63.5,
+        physical_temp=63.5,
+        temp_confidence_range=(60.0, 68.0),
+        temp_uncertainty_f=4.5,
+        is_degraded=True,
+        rooms={},
+    )
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 63.0},
+        blocking=True,
+    )
+    assert (
+        manager._emitter_compensation[ms_id]["fallback_reason"]
+        == SensorCompensationFallbackReason.DEGRADED_SYNTHESIS.value
+    )
+    assert manager._emitter_compensation[ms_id]["commanded_temp_f"] == 63.0
+    assert manager._emitter_compensation[ms_id]["compensation_f"] == 0.0
+
+    # Zero cap (max_comfort_boost_f = 0.0) cleanly disables compensation
+    state_box["target"] = 61.0
+    manager._space_temp_syntheses.clear()
+    manager.max_comfort_boost_f = 0.0
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 63.0},
+        blocking=True,
+    )
+    assert manager._emitter_compensation[ms_id]["commanded_temp_f"] == 63.0
+    assert manager._emitter_compensation[ms_id]["compensation_f"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_clamped_cycling_anchors_thresholds_to_base_while_compensating_on_setpoint(
+    mock_hass, basic_config
+):
+    """Clamped cycling uses unshifted base thresholds vs comfort_temp, but compensates cycle_on_temp."""
+    manager = HvacFusionManager(mock_hass, basic_config)
+    ms_id = "living_room_heatpump_0"
+    manager.emitter_entity_map[ms_id] = "climate.lr_minisplit"
+    manager.emitter_types[ms_id] = "mini_split"
+    # Already cycling ON (running in heat mode, purged thermistor reads 64.0 while occupied room is 57.0)
+    manager._cycling_state[ms_id] = True
+
+    def states_get(entity_id):
+        if entity_id == "sensor.lr_temp":
+            return make_state("57.0")
+        if entity_id == "climate.lr_minisplit":
+            return make_state(
+                "heat",
+                {
+                    "min_temp": 61.0,
+                    "max_temp": 86.0,
+                    "current_temperature": 64.0,
+                    "temperature": 61.0,
+                },
+            )
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    # Base ideal=58.0 (< min_temp 61 -> clamped), off_threshold=60.0.
+    # Space 57.0 < 60.0 -> stays ON, and cycle_on_temp = 60.0 + clamp(64 - 57, -5, +5) = 65.0
+    plan = MagicMock()
+    plan.producer_directives = {}
+    plan.space_directives = {
+        "living_room": SpaceDirective(
+            space_id="living_room",
+            action=LibHvacAction.HEATING,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=58.0,
+            active_delivery_unit_ids=[ms_id],
+        )
+    }
+
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert manager._cycling_state[ms_id] is True
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 65.0},
+        blocking=True,
+    )
+    # Diagnostics math consistency: base_target_f (clamped to mn=61) + compensation_f == commanded_temp_f
+    rec = manager._emitter_compensation[ms_id]
+    assert rec["base_target_f"] == 61.0
+    assert rec["compensation_f"] == 4.0
+    assert rec["base_target_f"] + rec["compensation_f"] == rec["commanded_temp_f"]
+
+
+@pytest.mark.asyncio
+async def test_option_b_emitter_offset_no_double_count_and_symmetric_cap(
+    mock_hass, basic_config
+):
+    """CONF_OFFSET calibrates built-in emitter bias without double-counting and clamps ±cap from reality."""
+    manager = HvacFusionManager(mock_hass, basic_config)
+    ms_id = "living_room_heatpump_0"
+    manager.emitter_entity_map[ms_id] = "climate.lr_minisplit"
+    manager.emitter_types[ms_id] = "mini_split"
+    # Built-in sensor reads +1.5°F high -> offset=+1.5
+    manager.emitter_offsets[ms_id] = 1.5
+
+    state_box = {"space": "68.0", "curr_temp": 69.5, "target": 68.0}
+
+    def states_get(entity_id):
+        if entity_id == "sensor.lr_temp":
+            return make_state(state_box["space"])
+        if entity_id == "climate.lr_minisplit":
+            return make_state(
+                "heat",
+                {
+                    "min_temp": 61.0,
+                    "max_temp": 86.0,
+                    "current_temperature": state_box["curr_temp"],
+                    "temperature": state_box["target"],
+                    "target_temp_step": 0.5,
+                },
+            )
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    plan = MagicMock()
+    plan.producer_directives = {}
+    plan.space_directives = {
+        "living_room": SpaceDirective(
+            space_id="living_room",
+            action=LibHvacAction.HEATING,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=68.0,
+            active_delivery_unit_ids=[ms_id],
+        )
+    }
+
+    # 1. Steady state: calibrated emitter = 69.5 - 1.5 = 68.0 == comfort 68.0 -> delta=0 -> 69.5°F (no double-count!)
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 69.5},
+        blocking=True,
+    )
+    assert manager._emitter_compensation[ms_id]["compensation_f"] == 0.0
+
+    # 2. Occupied room 5.5°F colder (62.5°F): calibrated emitter 68.0 - 62.5 = +5.5 -> clamped +5.0 from REALITY -> 74.5°F
+    state_box.update({"space": "62.5", "target": 69.5})
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 74.5},
+        blocking=True,
+    )
+    assert manager._emitter_compensation[ms_id]["compensation_f"] == 5.0
+
+
+@pytest.mark.asyncio
+async def test_sensor_dropout_omitted_space_reverts_mini_split_and_updates_diagnostics(
+    mock_hass, basic_config
+):
+    """When space temp sensor drops offline (space omitted from plan), compensated mini-split reverts."""
+    from custom_components.hvac_fusion.const import (
+        DOMAIN,
+        SensorCompensationFallbackReason,
+    )
+    from custom_components.hvac_fusion.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    manager = HvacFusionManager(mock_hass, basic_config)
+    ms_id = "living_room_heatpump_0"
+    manager.emitter_entity_map[ms_id] = "climate.lr_minisplit"
+    manager.emitter_types[ms_id] = "mini_split"
+
+    state_box = {"space": "65.0", "mode": "heat", "curr_temp": 70.0, "target": 68.0}
+
+    def states_get(entity_id):
+        if entity_id == "sensor.lr_temp":
+            return (
+                make_state(state_box["space"])
+                if state_box["space"] is not None
+                else make_state("unavailable")
+            )
+        if entity_id == "climate.lr_minisplit":
+            return make_state(
+                state_box["mode"],
+                {
+                    "min_temp": 61.0,
+                    "max_temp": 86.0,
+                    "current_temperature": state_box["curr_temp"],
+                    "temperature": state_box["target"],
+                },
+            )
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    # 1. Active compensated state: 68 + (70 - 65) = 73.0°F
+    plan = MagicMock()
+    plan.producer_directives = {}
+    plan.space_directives = {
+        "living_room": SpaceDirective(
+            space_id="living_room",
+            action=LibHvacAction.HEATING,
+            hvac_mode=LibHvacMode.HEAT,
+            target_temp=68.0,
+            active_delivery_unit_ids=[ms_id],
+        )
+    }
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert manager._emitter_compensation[ms_id]["commanded_temp_f"] == 73.0
+
+    # 2. Sensor drops offline -> async_evaluate omits living_room from plan.space_directives
+    state_box.update({"space": None, "target": 73.0})
+    omitted_plan = MagicMock()
+    omitted_plan.producer_directives = {}
+    omitted_plan.space_directives = {}
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(omitted_plan, dry_run=False)
+
+    mock_hass.services.async_call.assert_called_once_with(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 68.0},
+        blocking=True,
+    )
+    assert manager._emitter_compensation[ms_id]["commanded_temp_f"] == 68.0
+    assert manager._emitter_compensation[ms_id]["compensation_f"] == 0.0
+    assert (
+        manager._emitter_compensation[ms_id]["fallback_reason"]
+        == SensorCompensationFallbackReason.SYNTHESIS_UNAVAILABLE.value
+    )
+
+    # 3. Verify Diagnostics exposes runtime["emitter_compensation"]
+    entry = MagicMock()
+    entry.entry_id = "entry_1"
+    entry.title = "Test"
+    entry.data = {}
+    entry.options = {}
+    mock_hass.data = {DOMAIN: {"entry_1": manager}}
+    diag = await async_get_config_entry_diagnostics(mock_hass, entry)
+    assert diag["runtime"]["emitter_compensation"][ms_id]["commanded_temp_f"] == 68.0
+
+
+@pytest.mark.asyncio
+async def test_mini_split_purge_window_cool_mode_and_fractional_zero_crossing(
+    mock_hass, basic_config
+):
+    """Verify <1m purge guard on event re-evals, COOL sign physics, and no fractional zero-crossing chatter."""
+    from datetime import UTC, datetime, timedelta
+
+    from custom_components.hvac_fusion.const import SensorCompensationFallbackReason
+
+    manager = HvacFusionManager(mock_hass, basic_config)
+    ms_id = "living_room_heatpump_0"
+    manager.emitter_entity_map[ms_id] = "climate.lr_minisplit"
+    manager.emitter_types[ms_id] = "mini_split"
+
+    now_utc = datetime.now(UTC)
+    state_box = {
+        "space": "76.0",
+        "mode": "cool",
+        "curr_temp": 72.0,
+        "target": 74.0,
+        "last_changed": now_utc - timedelta(seconds=20),
+    }
+
+    def states_get(entity_id):
+        if entity_id == "sensor.lr_temp":
+            return make_state(state_box["space"])
+        if entity_id == "climate.lr_minisplit":
+            st = make_state(
+                state_box["mode"],
+                {
+                    "min_temp": 61.0,
+                    "max_temp": 86.0,
+                    "current_temperature": state_box["curr_temp"],
+                    "temperature": state_box["target"],
+                    "target_temp_step": 1.0,
+                },
+            )
+            st.last_changed = state_box["last_changed"]
+            return st
+        return None
+
+    mock_hass.states.get.side_effect = states_get
+
+    plan = MagicMock()
+    plan.producer_directives = {}
+    plan.space_directives = {
+        "living_room": SpaceDirective(
+            space_id="living_room",
+            action=LibHvacAction.COOLING,
+            hvac_mode=LibHvacMode.COOL,
+            target_temp=74.0,
+            active_delivery_unit_ids=[ms_id],
+        )
+    }
+
+    # 1. Within 1-minute purge window (20s since turn-on): holds base 74.0°F
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    assert (
+        manager._emitter_compensation[ms_id]["fallback_reason"]
+        == SensorCompensationFallbackReason.MINI_SPLIT_OFF_UNPURGED.value
+    )
+    assert manager._emitter_compensation[ms_id]["commanded_temp_f"] == 74.0
+
+    # 2. Past purge window (2m): COOL mode with warm occupied room (76) & cooler emitter (72) ->
+    #    74 + (72 - 76) = 70.0°F (lowers cooling setpoint so emitter actually cools!)
+    state_box["last_changed"] = now_utc - timedelta(minutes=2)
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_any_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.lr_minisplit", "temperature": 70.0},
+        blocking=True,
+    )
+    assert manager._emitter_compensation[ms_id]["compensation_f"] == -4.0
+
+    # 3. Fractional target (e.g. decaying comfort boost 68.6°F) with raw_delta jittering 0.0 <-> +0.05:
+    #    stays quantized at 69.0 with zero chatter!
+    plan.space_directives["living_room"] = SpaceDirective(
+        space_id="living_room",
+        action=LibHvacAction.HEATING,
+        hvac_mode=LibHvacMode.HEAT,
+        target_temp=68.6,
+        active_delivery_unit_ids=[ms_id],
+    )
+    state_box.update(
+        {"mode": "heat", "space": "68.0", "curr_temp": 68.0, "target": 69.0}
+    )
+    mock_hass.services.async_call.reset_mock()
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_not_called()
+    assert manager._emitter_compensation[ms_id]["commanded_temp_f"] == 69.0
+
+    state_box["curr_temp"] = 68.05
+    await manager._dispatch_subsidiary_commands(plan, dry_run=False)
+    mock_hass.services.async_call.assert_not_called()
+    assert manager._emitter_compensation[ms_id]["commanded_temp_f"] == 69.0
+
+
+def test_parse_finite_float_rejects_mock_and_manager_clamps_max_boost(
+    mock_hass, basic_config
+):
+    """_parse_finite_float rejects MagicMock/bool/inf; HvacFusionManager bounds max_comfort_boost_f."""
+    from custom_components.hvac_fusion.const import (
+        CONF_MAX_COMFORT_BOOST_F,
+        DEFAULT_MAX_COMFORT_BOOST_F,
+        MAX_COMFORT_BOOST_LIMIT_F,
+    )
+    from custom_components.hvac_fusion.dispatcher import _parse_finite_float
+
+    assert _parse_finite_float(MagicMock()) is None
+    assert _parse_finite_float(True) is None
+    assert _parse_finite_float("inf") is None
+    assert _parse_finite_float("72.5") == 72.5
+
+    m_high = HvacFusionManager(
+        mock_hass, {**basic_config, CONF_MAX_COMFORT_BOOST_F: 50.0}
+    )
+    assert m_high.max_comfort_boost_f == MAX_COMFORT_BOOST_LIMIT_F
+
+    m_neg = HvacFusionManager(
+        mock_hass, {**basic_config, CONF_MAX_COMFORT_BOOST_F: -3.0}
+    )
+    assert m_neg.max_comfort_boost_f == 0.0
+
+    m_inf = HvacFusionManager(
+        mock_hass, {**basic_config, CONF_MAX_COMFORT_BOOST_F: "inf"}
+    )
+    assert m_inf.max_comfort_boost_f == DEFAULT_MAX_COMFORT_BOOST_F
