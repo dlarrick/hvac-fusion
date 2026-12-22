@@ -70,6 +70,14 @@ class SensorCompensationFallbackReason(StrEnum):
     COMPENSATION_ERROR = "compensation_error"
 
 
+class AdvisorGuideSource(StrEnum):
+    """Provenance of a loaded Advisor guide Markdown document."""
+
+    REMOTE = "remote"
+    CACHED = "cached"
+    BUNDLED = "bundled"
+
+
 CONF_OUTDOOR_TEMPERATURE_ENTITY = "outdoor_temperature_entity"
 CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES = "outdoor_temperature_fallback_entities"
 CONF_SOLAR_EXPORT_ENTITY = "solar_export_entity"
@@ -190,4 +198,6 @@ DEFAULT_COOL_TO = 74.0
 
 CONF_PROFILES_BASE_URL = "profiles_base_url"
 DEFAULT_PROFILES_BASE_URL = "https://dlarrick.github.io/hvac-profiles/v1/"
+CONF_ADVISOR_BASE_URL = "advisor_base_url"
+DEFAULT_ADVISOR_BASE_URL = "https://dlarrick.github.io/hvac-profiles/advisor/v1/"
 PROFILE_REVALIDATE_INTERVAL_SECONDS = 3600

@@ -31,6 +31,9 @@ hvac-fusion/
 │       │   └── hvac-fusion-cards.js  # Production build of custom Lovelace cards
 │       ├── translations/
 │       │   └── en.json               # English UI translation strings (mirrors strings.json)
+│       ├── advisor_guides/           # Bundled offline fallback Advisor guides
+│       │   └── equipment_profile_builder.md
+│       ├── advisor_store.py          # Hosted + bundled Advisor guide loader (ETag + SHA-256)
 │       ├── __init__.py               # HvacFusionManager: thin HA coordinator & lifecycle orchestration
 │       ├── climate.py                # HvacFusionSpaceClimate: virtual space climate entities (Tier 2/3)
 │       ├── config_flow.py            # UI Setup & Options Flow (4-menu configuration hub)
@@ -40,8 +43,10 @@ hvac-fusion/
 │       ├── dispatcher.py             # HA actuation adapter: hydronic zones, mini-split cycling & overshoot standby
 │       ├── frontend_loader.py        # Uncached, version-fingerprinted Lovelace resource auto-loader
 │       ├── icons.json                # Custom icon mapping definitions
+│       ├── llm.py                    # Native HA LLM / MCP tools (LLM_API_HOME_ASSISTANT)
 │       ├── manifest.json             # Home Assistant integration manifest & dependency pins
-│       ├── profile_store.py          # Remote/local producer profile catalog fetch, cache & path resolver
+│       ├── profile_store.py          # Remote/custom producer profile catalog fetch, cache, save & resolver
+│       ├── profile_validator.py      # Pure-Python v1 producer profile schema & physics validator
 │       ├── sensor.py                 # Diagnostic & advisory sensors (crossover temp, COP, producer states)
 │       ├── sensor_runtime.py         # HA adapter for outdoor failover/repairs & two-stage space temp synthesis
 │       ├── sensor_synthesis.py       # Pure-Python two-stage (Sensors -> Room -> Space) temp synthesis engine
@@ -85,6 +90,7 @@ hvac-fusion/
     ├── test_comfort_boost.py         # Space comfort boost, stacking, linear decay, and restart survival
     ├── test_config_flow.py           # Form navigation, validation, CRUD for producers/spaces/tariffs
     ├── test_cycling.py               # Setpoint clamping detection & hysteresis cycling
+    ├── test_llm_stage1.py            # Native LLM/MCP tools, Advisor guide ETag/SHA store & custom profile validation
     ├── test_manager.py               # Manager lifecycle, topology generation, tariff sensors
     ├── test_profile_store.py         # Remote profile index fetch, cache hydration & path resolution
     ├── test_rapid_recovery_and_hydronics.py # Rapid all-sources recovery, boiler call-duration ramp, topology defaults
@@ -101,7 +107,8 @@ hvac-fusion/
 [`HvacFusionManager`](custom_components/hvac_fusion/__init__.py) in [`__init__.py`](custom_components/hvac_fusion/__init__.py) is the thin Home Assistant lifecycle coordinator, delegating domain math and HA side effects to focused modules separated cleanly along the Home Assistant import boundary:
 
 * **Pure-Python Domain Modules (zero `homeassistant` imports — extractable to a standalone library):**
-  * [`const.py`](custom_components/hvac_fusion/const.py): Domain constants, enums (`TempSensorKind`, `OutdoorTempSource`, `OccupancySensorKind`, `EmitterConfigType`, etc.), configuration keys, and defaults.
+  * [`const.py`](custom_components/hvac_fusion/const.py): Domain constants, enums (`TempSensorKind`, `OutdoorTempSource`, `OccupancySensorKind`, `EmitterConfigType`, `AdvisorGuideSource`, etc.), configuration keys, and defaults.
+  * [`profile_validator.py`](custom_components/hvac_fusion/profile_validator.py): Pure-Python v1 producer profile schema & physics validator mirroring `hvac-profiles` CI rules.
   * [`topology_builder.py`](custom_components/hvac_fusion/topology_builder.py): Translates config dicts into `hvac-crossover`'s `SystemTopology` (producers, modulating boiler defaults, hydronic elements & GPM, and deterministic `{space_id}_{producer_id}_{idx}` emitter IDs) plus runtime lookup maps (`emitter_entity_map`, `emitter_types`, `emitter_zones`, `emitter_offsets`).
   * [`sensor_synthesis.py`](custom_components/hvac_fusion/sensor_synthesis.py): Two-stage (Sensors → Room → Space) temperature synthesis engine with asymmetric off-emitter confidence intervals and dual-scale occupancy weighting.
   * [`cost_tracker.py`](custom_components/hvac_fusion/cost_tracker.py): Emitter BTU capacity estimation and hourly/cumulative cost & savings ledger (`CostTracker`) operating on plain-Python telemetry inputs.
