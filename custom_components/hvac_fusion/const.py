@@ -78,6 +78,15 @@ class AdvisorGuideSource(StrEnum):
     BUNDLED = "bundled"
 
 
+class ProfileCatalogSource(StrEnum):
+    """Provenance of a producer profile or schema returned over MCP."""
+
+    REMOTE = "remote"
+    CUSTOM = "custom"
+    BUNDLED = "bundled"
+    CACHED = "cached"
+
+
 class RecoverySourceKind(StrEnum):
     """Heating source category reported in modeled space recovery rates."""
 

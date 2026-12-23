@@ -36,16 +36,16 @@ Audit a home's 7-day native `schedule.*` presets and real-world dual-fuel cost p
 1. Call `hvac_fusion__get_space_schedules` and `hvac_fusion__get_diagnostic_snapshot`.
 2. **Verify schedule wiring & coverage:**
    - Confirm each Space has its intended schedule presets attached (e.g., occupied / unoccupied or intentional 24-hour presets) and isn't unexpectedly left in `manual` or missing a preset. Binding or adding schedule presets is GUI-only—if needed, call `hvac_fusion__get_ui_structure` to guide the homeowner to **Manage Schedule Presets**.
-   - Check for blank schedules, missing weekdays, or unintended time gaps: **`hvac_fusion` turns a Space `off` during any unconfigured schedule gap**, so confirm with the homeowner whether any gap or `off` block is intentional rather than an accidental hole in 24-hour coverage.
+   - Check for blank schedules, missing weekdays, or unintended time gaps: **`hvac_fusion` turns a Space `off` during any unconfigured schedule gap**, so confirm with the homeowner whether any gap or `off` block is intentional rather than an accidental hole in 24-hour coverage. **Ignore empty future weekdays (`[]`) on `is_butler_owned` / `is_dynamic` rolling schedules**—audit 24-hour coverage on static baseline presets instead.
    - Respect every schedule's editability flags:
      - **`is_butler_owned`:** Read-only in `hvac_fusion` (managed dynamically by HVAC Butler; audit the homeowner's underlying baseline presets instead).
      - **`is_yaml` / `is_foreign` / `locked_for_editing`:** Read-only; flag any `is_foreign` (non-HVAC) schedule accidentally bound to a preset, and explain clearly if a schedule cannot be edited directly.
-3. For a monthly value & savings review, combine `energy__get_preferences`, `history__get_history` (utility meters + `hvac_fusion` cost/savings baseline sensors), and `hvac_fusion__get_state_history` (actual recovery durations, overnight ODU short-cycling, boiler condensing states, and comfort-boost / manual-override patterns).
+3. For a monthly value & savings review, combine `energy__get_preferences`, `history__get_history` (utility meters + `hvac_fusion` cost/savings baseline sensors), and `hvac_fusion__get_state_history` (actual recovery durations, overnight ODU short-cycling, boiler condensing states, cost-overhead reasons, and comfort-boost / manual-override patterns). **Important:** Measure true heating runtimes and overnight wakeups from `climate.*_space` `hvac_action == "heating"` crossed with `active_producer`—**not** producer sensor `state: "heating"`, which stays `"heating"` whenever a producer is mode-assigned even while spaces are idle.
 
 ### 2. Identify High-Leverage Opportunities
 **Rely on evidence, not theory:** Ground every recommendation in this home's actual observed history (`history__get_history`, `hvac_fusion__get_state_history`, and the household's confirmed routine) rather than generic physics rules of thumb alone. Do not rewrite working schedule blocks unless observed data—or an explicit homeowner comfort/cost goal—shows a real issue; if history is sparse, label suggestions clearly as tentative hypotheses.
 
-Check the 7-day blocks against the principles above and the household's real routine (ask briefly about wake/sleep/work-from-home patterns before guessing):
+Check the 7-day blocks against the principles above and the household's real routine (ask briefly about wake/sleep/work-from-home patterns before guessing, and **distinguish continuous 24/7 daily presets from on-demand `Occupied`/`Unoccupied` presets** switched dynamically by occupancy or HVAC Butler before flagging edge transitions like a 05:00 start or midnight hold on an `Occupied` preset):
 - Unoccupied rooms waking a multi-head ODU overnight,
 - Simultaneous shoulder-season ramps colliding on a shared ODU,
 - Deep overnight setbacks causing expensive full-load HP recoveries or missed morning comfort targets,

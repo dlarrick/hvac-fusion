@@ -445,6 +445,20 @@ def test_space_climate_hvac_action_deadband_buffer_fallback():
     manager.get_space_current_temp.return_value = 76.5
     assert entity.hvac_action == HVACAction.IDLE
 
+    # 3. No active delivery units (e.g., vetoed shared zone / lockout / OFF directive):
+    # must NEVER fabricate HEATING via the sensor-buffer fallback.
+    entity._attr_hvac_mode = HVACMode.HEAT_COOL
+    entity.get_comfort_bounds = MagicMock(return_value=(64.0, 77.0))
+    manager.get_space_current_temp.return_value = 64.1
+    entity._active_delivery_units = []
+    entity._attr_hvac_action = HVACAction.OFF
+    assert entity.hvac_action == HVACAction.OFF
+
+    # 4. Physical emitter explicitly reports hvac_action="off" -> IDLE, not HEATING
+    entity._active_delivery_units = ["emitter1"]
+    underlying_state.attributes = {"hvac_action": "off"}
+    assert entity.hvac_action == HVACAction.IDLE
+
 
 def test_space_climate_economic_crossover_temp_attribute():
     """Verify HvacFusionSpaceClimate exposes per-space economic_crossover_temp from diagnostics."""

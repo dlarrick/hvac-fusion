@@ -241,6 +241,8 @@ async def test_stage2_llm_tools_registration_and_openapi_31(
     expected_names = {
         "hvac_fusion__get_advisor_guide",
         "hvac_fusion__get_ui_structure",
+        "hvac_fusion__get_profile_catalog",
+        "hvac_fusion__get_profile",
         "hvac_fusion__save_custom_profile",
         "hvac_fusion__delete_custom_profile",
         "hvac_fusion__get_diagnostic_snapshot",
@@ -254,6 +256,8 @@ async def test_stage2_llm_tools_registration_and_openapi_31(
     assert set(by_name) == expected_names
 
     assert by_name["hvac_fusion__get_ui_structure"].annotations.read_only is True
+    assert by_name["hvac_fusion__get_profile_catalog"].annotations.read_only is True
+    assert by_name["hvac_fusion__get_profile"].annotations.read_only is True
     assert by_name["hvac_fusion__get_diagnostic_snapshot"].annotations.read_only is True
     assert by_name["hvac_fusion__get_state_history"].annotations.read_only is True
     assert by_name["hvac_fusion__get_space_schedules"].annotations.read_only is True
@@ -1766,3 +1770,276 @@ async def test_primary_outdoor_and_space_temp_sensor_calibration_and_snapshot_fi
     assert res_restore.error is False
     assert entry.options[CONF_OUTDOOR_TEMPERATURE_ENTITY] == "sensor.outdoor_temp"
     assert entry.options[CONF_SPACES][0][CONF_TEMP_SENSOR] == "sensor.ff_temp"
+
+
+@pytest.mark.asyncio
+async def test_history_preserves_weather_temp_and_cost_overhead_attrs(
+    hass: HomeAssistant,
+):
+    """Verify get_state_history retains weather.temperature and cost/crossover diagnostic attrs."""
+    from custom_components.hvac_fusion.history_io import _compact_state_row
+
+    w_row = _compact_state_row(
+        "weather.nws",
+        {
+            "state": "cloudy",
+            "attributes": {
+                "temperature": 36.0,
+                "temperature_unit": "°F",
+                "humidity": 65,
+                "wind_speed": 10,
+            },
+            "last_updated": "2026-12-23T15:00:00+00:00",
+        },
+    )
+    assert w_row["state"] == "cloudy"
+    assert w_row["attributes"] == {
+        "temperature": 36.0,
+        "temperature_unit": "°F",
+        "humidity": 65,
+    }
+
+    xover_row = _compact_state_row(
+        "sensor.hvac_fusion_economic_crossover_temperature",
+        {
+            "state": "28.1",
+            "attributes": {
+                "outdoor_temp": 36.0,
+                "outdoor_temp_source": "primary",
+                "break_even_cop": 2.95,
+            },
+            "last_updated": "2026-12-23T15:00:00+00:00",
+        },
+    )
+    assert xover_row["attributes"]["outdoor_temp"] == 36.0
+
+    cost_row = _compact_state_row(
+        "sensor.hvac_fusion_estimated_heating_cost_rate",
+        {
+            "state": "0.189",
+            "attributes": {
+                "dispatch_status": "suboptimal",
+                "dispatch_overhead_reason": "Dispatch constraint (Primary Bedroom)",
+                "comfort_overhead_cost_per_hr": 0.0086,
+                "optimal_cost_per_hr": 0.1803,
+                "total_heat_loss_btu_per_hr": 8278.9,
+            },
+            "last_updated": "2026-12-23T15:00:00+00:00",
+        },
+    )
+    assert cost_row["attributes"]["comfort_overhead_cost_per_hr"] == 0.0086
+    assert (
+        cost_row["attributes"]["dispatch_overhead_reason"]
+        == "Dispatch constraint (Primary Bedroom)"
+    )
+    assert cost_row["attributes"]["total_heat_loss_btu_per_hr"] == 8278.9
+
+
+@pytest.mark.asyncio
+async def test_update_calibration_note_limit_and_truncation_warning(
+    hass: HomeAssistant,
+):
+    """Verify calibration notes allow up to 800 chars and warn explicitly if truncated."""
+    entry, _, _ = await _setup_loaded_manager(hass, _base_options())
+    ctx = _make_llm_context()
+    llm_tools = async_get_tools(hass, ctx, LLM_API_HOME_ASSISTANT)
+    assert llm_tools is not None
+    cal_tool = next(
+        t for t in llm_tools.tools if t.name == "hvac_fusion__update_calibration"
+    )
+
+    note_500 = "A" * 500
+    res_ok = await cal_tool.async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__update_calibration",
+            tool_args={"updates": {}, "note": note_500},
+        ),
+        ctx,
+    )
+    assert res_ok.error is False
+    assert res_ok.data["note_recorded"]["note"] == note_500
+    assert "note_truncated" not in res_ok.data
+
+    note_950 = "B" * 950
+    res_trunc = await cal_tool.async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__update_calibration",
+            tool_args={"updates": {}, "note": note_950},
+        ),
+        ctx,
+    )
+    assert res_trunc.error is False
+    assert len(res_trunc.data["note_recorded"]["note"]) == 800
+    assert res_trunc.data["note_truncated"] is True
+    assert res_trunc.data["original_note_length"] == 950
+    assert res_trunc.data["max_note_length"] == 800
+    assert entry.options["calibration_notes"][-1]["note"] == "B" * 800
+
+
+@pytest.mark.asyncio
+async def test_mcp_profile_catalog_and_get_profile_tools(
+    hass: HomeAssistant, tmp_path: Path
+):
+    """Verify get_profile_catalog and get_profile return bundled, custom, remote, and schema JSON."""
+    import json
+
+    hass.config.config_dir = str(tmp_path)
+    ctx = _make_llm_context()
+    llm_tools = async_get_tools(hass, ctx, LLM_API_HOME_ASSISTANT)
+    assert llm_tools is not None
+    by_name = {t.name: t for t in llm_tools.tools}
+
+    # Save a custom profile so it appears in catalog and can be read back
+    sample_boiler = {
+        "make": "TestCo",
+        "model": "CondensMax",
+        "series": "CondensMax",
+        "producer_type": "modulating_boiler",
+        "fuel_type": "natural_gas",
+        "rated_afue": 0.95,
+        "turndown_ratio": 10.0,
+    }
+    save_res = await by_name["hvac_fusion__save_custom_profile"].async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__save_custom_profile",
+            tool_args={
+                "manufacturer_slug": "testco",
+                "model_slug": "condensmax",
+                "profile": sample_boiler,
+            },
+        ),
+        ctx,
+    )
+    assert save_res.error is False
+
+    # Seed a cached remote profile and cached v1 schema for offline-safe MCP testing
+    remote_dir = tmp_path / ".storage" / DOMAIN / "profiles" / "producers" / "burnham"
+    remote_dir.mkdir(parents=True, exist_ok=True)
+    (remote_dir / "alta.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "make": "Burnham",
+                "series": "Alta",
+                "producer_type": "modulating_boiler",
+                "rated_afue": 0.95,
+                "turndown_ratio": 7.5,
+            }
+        ),
+        encoding="utf-8",
+    )
+    schema_path = tmp_path / ".storage" / DOMAIN / "profiles" / "producer.schema.json"
+    schema_path.write_text(
+        json.dumps({"$schema": "https://json-schema.org/draft/2020-12/schema"}),
+        encoding="utf-8",
+    )
+
+    with (
+        patch(
+            "custom_components.hvac_fusion.profile_store.async_fetch_remote_index",
+            AsyncMock(
+                return_value=[
+                    {
+                        "value": "burnham/alta.json",
+                        "label": "Burnham Alta (Natural Gas)",
+                        "category": "modulating_boiler",
+                        "make": "Burnham",
+                        "series": "Alta",
+                        "model": "",
+                        "fuel": "natural_gas",
+                    }
+                ]
+            ),
+        ),
+        patch(
+            "custom_components.hvac_fusion.profile_store.async_ensure_profiles",
+            AsyncMock(return_value=False),
+        ),
+        patch(
+            "custom_components.hvac_fusion.profile_store._get_clientsession_safe",
+            return_value=None,
+        ),
+    ):
+        cat_all = await by_name["hvac_fusion__get_profile_catalog"].async_call(
+            hass,
+            ToolInput(tool_name="hvac_fusion__get_profile_catalog", tool_args={}),
+            ctx,
+        )
+        assert cat_all.error is False
+        ids = {p["profile_id"] for p in cat_all.data["profiles"]}
+        assert "burnham/alta.json" in ids
+        assert "custom/testco/condensmax.json" in ids
+        assert "generic/cold_climate_heat_pump.json" in ids
+
+        cat_filtered = await by_name["hvac_fusion__get_profile_catalog"].async_call(
+            hass,
+            ToolInput(
+                tool_name="hvac_fusion__get_profile_catalog",
+                tool_args={"category": "modulating_boiler", "query": "condensmax"},
+            ),
+            ctx,
+        )
+        assert cat_filtered.error is False
+        assert [p["profile_id"] for p in cat_filtered.data["profiles"]] == [
+            "custom/testco/condensmax.json"
+        ]
+
+        p_custom = await by_name["hvac_fusion__get_profile"].async_call(
+            hass,
+            ToolInput(
+                tool_name="hvac_fusion__get_profile",
+                tool_args={"profile_id": "custom/testco/condensmax.json"},
+            ),
+            ctx,
+        )
+        assert p_custom.error is False
+        assert p_custom.data["source"] == "custom"
+        assert p_custom.data["profile"]["rated_afue"] == 0.95
+
+        p_remote = await by_name["hvac_fusion__get_profile"].async_call(
+            hass,
+            ToolInput(
+                tool_name="hvac_fusion__get_profile",
+                tool_args={"profile_id": "burnham/alta"},
+            ),
+            ctx,
+        )
+        assert p_remote.error is False
+        assert p_remote.data["profile_id"] == "burnham/alta.json"
+        assert p_remote.data["profile"]["turndown_ratio"] == 7.5
+
+        p_generic = await by_name["hvac_fusion__get_profile"].async_call(
+            hass,
+            ToolInput(
+                tool_name="hvac_fusion__get_profile",
+                tool_args={"profile_id": "generic/cold_climate_heat_pump.json"},
+            ),
+            ctx,
+        )
+        assert p_generic.error is False
+        assert p_generic.data["source"] == "bundled"
+        assert p_generic.data["profile"]["producer_type"] == "inverter_heat_pump"
+
+        p_schema = await by_name["hvac_fusion__get_profile"].async_call(
+            hass,
+            ToolInput(
+                tool_name="hvac_fusion__get_profile",
+                tool_args={"profile_id": "schema"},
+            ),
+            ctx,
+        )
+        assert p_schema.error is False
+        assert "$schema" in p_schema.data["schema"]
+
+        p_bad = await by_name["hvac_fusion__get_profile"].async_call(
+            hass,
+            ToolInput(
+                tool_name="hvac_fusion__get_profile",
+                tool_args={"profile_id": "../secrets/passwords.json"},
+            ),
+            ctx,
+        )
+        assert p_bad.error is True

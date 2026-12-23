@@ -529,30 +529,37 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         if self._attr_hvac_mode == HVACMode.OFF:
             return HVACAction.OFF
 
-        if self._active_delivery_units:
-            actions = []
-            standby_set = getattr(self._manager, "_overshoot_standby", set())
-            all_active_in_standby = True
-            for e_id in self._active_delivery_units:
-                if e_id not in standby_set:
-                    all_active_in_standby = False
-                entity_id = self._manager.emitter_entity_map.get(e_id)
-                if not entity_id:
-                    continue
-                state = self._manager.hass.states.get(entity_id)
-                if state:
-                    sub_action = state.attributes.get("hvac_action")
-                    if sub_action:
-                        actions.append(str(sub_action).lower())
+        if not self._active_delivery_units:
+            # No delivery units are currently dispatched (e.g., window open, cold
+            # lockout, vetoed shared zone, or OFF directive); do not fabricate
+            # heating/cooling via the sensor-buffer fallback.
+            return self._attr_hvac_action
 
-            if HVACAction.HEATING in actions or HVACAction.PREHEATING in actions:
-                return HVACAction.HEATING
-            if HVACAction.COOLING in actions:
-                return HVACAction.COOLING
-            if any(a in (HVACAction.IDLE, HVACAction.FAN) for a in actions):
-                return HVACAction.IDLE
-            if all_active_in_standby:
-                return HVACAction.IDLE
+        actions = []
+        standby_set = getattr(self._manager, "_overshoot_standby", set())
+        all_active_in_standby = True
+        for e_id in self._active_delivery_units:
+            if e_id not in standby_set:
+                all_active_in_standby = False
+            entity_id = self._manager.emitter_entity_map.get(e_id)
+            if not entity_id:
+                continue
+            state = self._manager.hass.states.get(entity_id)
+            if state:
+                sub_action = state.attributes.get("hvac_action")
+                if sub_action:
+                    actions.append(str(sub_action).lower())
+
+        if HVACAction.HEATING in actions or HVACAction.PREHEATING in actions:
+            return HVACAction.HEATING
+        if HVACAction.COOLING in actions:
+            return HVACAction.COOLING
+        if any(a in (HVACAction.IDLE, HVACAction.FAN) for a in actions):
+            return HVACAction.IDLE
+        if actions and all(a == HVACAction.OFF for a in actions):
+            return HVACAction.IDLE
+        if all_active_in_standby:
+            return HVACAction.IDLE
 
         # Fallback when physical entities cannot report hvac_action (e.g. hass-kumo):
         # Inverter units maintain plateau within buffer inside comfort boundary.
