@@ -16,7 +16,13 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_PRODUCERS, CONF_PROFILE, DEFAULT_PROFILES_BASE_URL, DOMAIN
+from .const import (
+    CONF_PRODUCERS,
+    CONF_PROFILE,
+    DEFAULT_PROFILES_BASE_URL,
+    DOMAIN,
+    ProfileCatalogSource,
+)
 from .profile_validator import validate_producer_profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,6 +31,8 @@ _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
 _DEFAULT_URL_TEMPLATE = "producers/{id}.json"
 CUSTOM_PROFILE_PREFIX = "custom/"
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
+_PROFILE_ID_RE = re.compile(r"^(?:custom/)?[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\Z")
+_PRODUCER_SCHEMA_REL_URL = "../schema/v1/producer.schema.json"
 
 
 def normalize_profile_id(profile_str: str) -> str:
@@ -633,3 +641,275 @@ async def async_ensure_profiles(
         await hass.async_add_executor_job(_write_json_file, etags_path, etags)
 
     return changed
+
+
+def _scan_bundled_generic_profiles_sync() -> list[dict[str, Any]]:
+    """Synchronously scan built-in generic/*.json profiles bundled in hvac_crossover."""
+    try:
+        import hvac_crossover
+
+        generic_dir = (
+            Path(os.path.dirname(hvac_crossover.__file__))
+            / "profiles"
+            / "producers"
+            / "generic"
+        )
+    except ImportError:
+        return []
+    if not generic_dir.is_dir():
+        return []
+
+    entries: list[dict[str, Any]] = []
+    for path in sorted(generic_dir.glob("*.json")):
+        safe_path = safe_contained_path(generic_dir, path.name)
+        if safe_path is None:
+            continue
+        data = _load_json_file(safe_path)
+        if not isinstance(data, dict):
+            continue
+        make = str(data.get("make") or "Generic")
+        series = str(data.get("series") or "")
+        model = str(data.get("model") or "")
+        raw_type = str(data.get("producer_type") or "")
+        fuel = str(data.get("fuel_type") or "")
+        parts = [p for p in (make, model or series) if p]
+        label = " ".join(parts) if parts else path.stem
+        entries.append(
+            {
+                "value": f"generic/{path.name}",
+                "label": label,
+                "category": _map_producer_category(raw_type),
+                "make": make,
+                "series": series,
+                "model": model,
+                "fuel": fuel,
+            }
+        )
+    return entries
+
+
+async def async_get_profile_catalog(
+    hass: HomeAssistant,
+    *,
+    base_url: str = DEFAULT_PROFILES_BASE_URL,
+    category: str | None = None,
+    query: str | None = None,
+) -> dict[str, Any]:
+    """Return remote, local custom, and bundled generic producer profile metadata."""
+    remote_entries = await async_fetch_remote_index(hass, base_url=base_url)
+    custom_entries = await async_list_custom_profiles(hass)
+    bundled_entries = await hass.async_add_executor_job(
+        _scan_bundled_generic_profiles_sync
+    )
+
+    combined: list[dict[str, Any]] = []
+    for source, items in (
+        (ProfileCatalogSource.REMOTE, remote_entries),
+        (ProfileCatalogSource.CUSTOM, custom_entries),
+        (ProfileCatalogSource.BUNDLED, bundled_entries),
+    ):
+        for item in items:
+            if not isinstance(item, dict) or not item.get("value"):
+                continue
+            combined.append(
+                {
+                    "profile_id": str(item["value"]),
+                    "label": str(item.get("label") or ""),
+                    "category": str(item.get("category") or ""),
+                    "make": str(item.get("make") or ""),
+                    "series": str(item.get("series") or ""),
+                    "model": str(item.get("model") or ""),
+                    "fuel": str(item.get("fuel") or ""),
+                    "source": source.value,
+                }
+            )
+
+    filtered = combined
+    if category is not None and str(category).strip():
+        want_cat = str(category).strip().lower()
+        filtered = [p for p in filtered if p["category"].lower() == want_cat]
+    if query is not None and str(query).strip():
+        needle = str(query).strip().lower()
+        filtered = [
+            p
+            for p in filtered
+            if any(
+                needle in p[field].lower()
+                for field in ("profile_id", "make", "series", "model", "label")
+            )
+        ]
+
+    return {
+        "total_count": len(combined),
+        "returned_count": len(filtered),
+        "profiles": filtered,
+    }
+
+
+async def _async_get_producer_schema_document(
+    hass: HomeAssistant, base_url: str
+) -> dict[str, Any]:
+    """Fetch (with ETag cache) the v1 producer JSON Schema from hvac-profiles."""
+    normalized_base = base_url if base_url.endswith("/") else f"{base_url}/"
+    schema_url = urljoin(normalized_base, _PRODUCER_SCHEMA_REL_URL)
+    cache_dir = get_profile_cache_dir(hass)
+    schema_path = cache_dir / "producer.schema.json" if cache_dir else None
+    etags_path = cache_dir / "etags.json" if cache_dir else None
+
+    etags: dict[str, Any] = {}
+    if etags_path is not None:
+        loaded = await hass.async_add_executor_job(_load_json_file, etags_path)
+        if isinstance(loaded, dict):
+            etags = loaded
+
+    cached_schema = (
+        await hass.async_add_executor_job(_load_json_file, schema_path)
+        if schema_path is not None
+        else None
+    )
+    source = ProfileCatalogSource.CACHED
+
+    session = _get_clientsession_safe(hass)
+    if session is not None:
+        cached_etag = (
+            etags.get("_producer_schema") if cached_schema is not None else None
+        )
+        try:
+            status, body, new_etag = await _fetch_with_etag(
+                session, schema_url, cached_etag
+            )
+            if status == 200 and body is not None:
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    cached_schema = parsed
+                    source = ProfileCatalogSource.REMOTE
+                    if schema_path is not None:
+                        await hass.async_add_executor_job(
+                            _write_text_file, schema_path, body
+                        )
+                    if etags_path is not None and new_etag:
+                        etags["_producer_schema"] = new_etag
+                        await hass.async_add_executor_job(
+                            _write_json_file, etags_path, etags
+                        )
+            elif status == 304 and cached_schema is not None:
+                source = ProfileCatalogSource.CACHED
+            elif status not in (200, 304):
+                _LOGGER.warning(
+                    "Unexpected HTTP %s fetching producer schema %s", status, schema_url
+                )
+        except Exception as err:  # noqa: BLE001 - network errors fall back to cache
+            _LOGGER.warning(
+                "Could not refresh producer schema (%s); using cache if available", err
+            )
+
+    if isinstance(cached_schema, dict):
+        return {
+            "profile_id": "schema",
+            "source": source.value,
+            "schema_url": schema_url,
+            "schema": cached_schema,
+        }
+    return {
+        "error": (
+            f"Could not fetch v1 producer JSON Schema from {schema_url} and no "
+            "cached copy is available. Note: hvac_fusion__save_custom_profile "
+            "still enforces the full v1 schema and physics rules locally."
+        )
+    }
+
+
+async def async_get_profile_document(
+    hass: HomeAssistant,
+    profile_id: str,
+    *,
+    base_url: str = DEFAULT_PROFILES_BASE_URL,
+) -> dict[str, Any]:
+    """Read a remote, custom, or bundled producer profile JSON (or 'schema' for v1 JSON Schema)."""
+    raw = str(profile_id or "").strip()
+    if raw.lower() in ("schema", "v1/schema", "producer.schema.json"):
+        return await _async_get_producer_schema_document(hass, base_url=base_url)
+
+    norm = normalize_profile_id(raw)
+    if not _PROFILE_ID_RE.match(norm):
+        return {
+            "error": (
+                f"Invalid profile_id {profile_id!r}; expected '<make>/<model>[.json]', "
+                "'custom/<make>/<model>[.json]', 'generic/<model>[.json]', or 'schema'."
+            )
+        }
+    canonical = f"{norm}.json"
+
+    if is_custom_profile(norm):
+        cache_dir = get_profile_cache_dir(hass)
+        rel_custom = norm[len(CUSTOM_PROFILE_PREFIX) :]
+        target = (
+            safe_contained_path(cache_dir / "custom", f"{rel_custom}.json")
+            if cache_dir is not None
+            else None
+        )
+        data = (
+            await hass.async_add_executor_job(_load_json_file, target)
+            if target is not None
+            else None
+        )
+        if not isinstance(data, dict):
+            return {"error": f"Custom profile '{canonical}' was not found."}
+        return {
+            "profile_id": canonical,
+            "source": ProfileCatalogSource.CUSTOM.value,
+            "profile": data,
+        }
+
+    if is_bundled_generic_profile(norm):
+        resolved = resolve_profile_path(canonical, hass)
+        path = Path(resolved)
+        data = (
+            await hass.async_add_executor_job(_load_json_file, path)
+            if path.is_file()
+            else None
+        )
+        if not isinstance(data, dict):
+            return {"error": f"Bundled generic profile '{canonical}' was not found."}
+        return {
+            "profile_id": canonical,
+            "source": ProfileCatalogSource.BUNDLED.value,
+            "profile": data,
+        }
+
+    # Remote profile: ensure downloaded/fresh via ETag cache, then read from contained cache path
+    await async_ensure_profiles(hass, [canonical], base_url=base_url, revalidate=True)
+    cache_dir = get_profile_cache_dir(hass)
+    target = (
+        safe_contained_path(cache_dir / "producers", f"{norm}.json")
+        if cache_dir is not None
+        else None
+    )
+    data = (
+        await hass.async_add_executor_job(_load_json_file, target)
+        if target is not None
+        else None
+    )
+    source = ProfileCatalogSource.REMOTE
+    if not isinstance(data, dict):
+        # Fall back to bundled hvac_crossover path if present
+        resolved = resolve_profile_path(canonical, hass)
+        path = Path(resolved)
+        data = (
+            await hass.async_add_executor_job(_load_json_file, path)
+            if path.is_file()
+            else None
+        )
+        source = ProfileCatalogSource.BUNDLED
+    if not isinstance(data, dict):
+        return {
+            "error": (
+                f"Producer profile '{canonical}' was not found in remote catalog "
+                "or local cache."
+            )
+        }
+    return {
+        "profile_id": canonical,
+        "source": source.value,
+        "profile": data,
+    }

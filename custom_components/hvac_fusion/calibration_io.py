@@ -107,6 +107,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _MANIFEST_PATH = Path(__file__).resolve().parent / "manifest.json"
 _CACHED_MANIFEST_VERSION: str | None = None
+MAX_CALIBRATION_NOTE_LENGTH = 800
 _ENTITY_ID_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+\Z")
 _PROFILE_REF_RE = re.compile(r"^(?:custom/)?[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\Z")
 _EMITTER_INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]*)\Z")
@@ -553,7 +554,7 @@ def _validate_calibration_notes_list(raw_notes: Any) -> list[dict[str, Any]]:
         cleaned.append(
             {
                 "timestamp": ts.strip(),
-                "note": note_txt.strip()[:400],
+                "note": note_txt.strip()[:MAX_CALIBRATION_NOTE_LENGTH],
                 "changed_paths": list(raw_paths),
             }
         )
@@ -1203,7 +1204,9 @@ async def async_update_calibration(
         return {
             "error": "'updates' must be a JSON object (may be {} to record a verification note only)."
         }
-    clean_note = str(note or "").strip()[:400]
+    raw_note = str(note or "").strip()
+    note_truncated = len(raw_note) > MAX_CALIBRATION_NOTE_LENGTH
+    clean_note = raw_note[:MAX_CALIBRATION_NOTE_LENGTH]
     if not clean_note:
         return {
             "error": "'note' must be a non-empty explanation of the calibration change."
@@ -1401,7 +1404,16 @@ async def async_update_calibration(
     await _async_apply_updated_options(
         hass, entry, manager, new_options, reload=bool(changes)
     )
-    return {"updated": True, "changes": changes, "note_recorded": notes[-1]}
+    resp: dict[str, Any] = {
+        "updated": True,
+        "changes": changes,
+        "note_recorded": notes[-1],
+    }
+    if note_truncated:
+        resp["note_truncated"] = True
+        resp["original_note_length"] = len(raw_note)
+        resp["max_note_length"] = MAX_CALIBRATION_NOTE_LENGTH
+    return resp
 
 
 async def async_export_config_backup(

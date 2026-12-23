@@ -66,8 +66,21 @@ _SENSOR_ATTRS: tuple[str, ...] = (
     "safety_lockout",
     "system_phase",
     "break_even_cop",
-    "dispatch_status",
+    "outdoor_temp",
     "outdoor_temp_source",
+    "dispatch_status",
+    "dispatch_overhead_reason",
+    "comfort_overhead_cost_per_hr",
+    "optimal_cost_per_hr",
+    "savings_vs_fossil_fuel_per_hr",
+    "savings_vs_heat_pump_per_hr",
+    "total_heat_loss_btu_per_hr",
+)
+
+_WEATHER_ATTRS: tuple[str, ...] = (
+    "temperature",
+    "temperature_unit",
+    "humidity",
 )
 
 
@@ -170,6 +183,8 @@ def _compact_state_row(entity_id: str, state_obj: Any) -> dict[str, Any]:
         keep_keys = _CLIMATE_ATTRS
     elif domain == Platform.SENSOR:
         keep_keys = _SENSOR_ATTRS
+    elif domain == Platform.WEATHER:
+        keep_keys = _WEATHER_ATTRS
 
     compact_attrs: dict[str, Any] = {}
     if isinstance(raw_attrs, dict):

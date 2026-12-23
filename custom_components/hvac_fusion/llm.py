@@ -25,13 +25,24 @@ from .calibration_io import (
     async_update_calibration,
     get_active_config_entry,
 )
-from .const import CONF_ADVISOR_BASE_URL, DEFAULT_ADVISOR_BASE_URL, DOMAIN
+from .const import (
+    CONF_ADVISOR_BASE_URL,
+    CONF_PROFILES_BASE_URL,
+    DEFAULT_ADVISOR_BASE_URL,
+    DEFAULT_PROFILES_BASE_URL,
+    DOMAIN,
+)
 from .history_io import (
     DEFAULT_MAX_HISTORY_EVENTS,
     MAX_HISTORY_EVENTS_CAP,
     async_get_hvac_state_history,
 )
-from .profile_store import async_delete_custom_profile, async_save_custom_profile
+from .profile_store import (
+    async_delete_custom_profile,
+    async_get_profile_catalog,
+    async_get_profile_document,
+    async_save_custom_profile,
+)
 from .profile_validator import validate_producer_profile
 from .schedule_io import async_get_space_schedules, async_update_space_schedule
 from .ui_structure import async_get_ui_structure
@@ -59,6 +70,17 @@ def _resolve_advisor_base_url(hass: HomeAssistant) -> str:
             if isinstance(conf, dict) and conf.get(CONF_ADVISOR_BASE_URL):
                 return str(conf[CONF_ADVISOR_BASE_URL])
     return DEFAULT_ADVISOR_BASE_URL
+
+
+def _resolve_profiles_base_url(hass: HomeAssistant) -> str:
+    """Resolve optional configured profiles_base_url or fall back to default."""
+    domain_data = hass.data.get(DOMAIN)
+    if isinstance(domain_data, dict):
+        for val in domain_data.values():
+            conf = getattr(val, "conf", None)
+            if isinstance(conf, dict) and conf.get(CONF_PROFILES_BASE_URL):
+                return str(conf[CONF_PROFILES_BASE_URL])
+    return DEFAULT_PROFILES_BASE_URL
 
 
 class GetAdvisorGuideTool(Tool):
@@ -97,6 +119,96 @@ class GetAdvisorGuideTool(Tool):
         topic: str = args["topic"]
         base_url = _resolve_advisor_base_url(hass)
         result = await async_get_advisor_guide(hass, topic=topic, base_url=base_url)
+        return ToolResult(data=result, error="error" in result)
+
+
+class GetProfileCatalogTool(Tool):
+    """LLM tool listing remote, custom, and bundled HVAC producer profiles."""
+
+    name = "hvac_fusion__get_profile_catalog"
+    title = "List HVAC producer profile catalog"
+    description = (
+        "List available HVAC producer profiles from the ETag-cached remote catalog, "
+        "local custom profiles, and bundled generic fallbacks without requiring "
+        "external HTTP access. Supports optional 'category' and 'query' filters."
+    )
+    annotations = ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=True
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema(
+        {
+            probatio.Optional(
+                "category",
+                description=(
+                    "Optional category filter: 'heat_pump', 'modulating_boiler', "
+                    "'atmospheric_boiler', 'steam_boiler', or 'furnace'."
+                ),
+            ): _NON_EMPTY_STRING,
+            probatio.Optional(
+                "query",
+                description=(
+                    "Optional case-insensitive substring filter matching profile_id, "
+                    "make, series, model, or label (e.g. 'mitsubishi', 'alta')."
+                ),
+            ): _NON_EMPTY_STRING,
+        }
+    )
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Fetch filtered profile catalog."""
+        args = self.parameters(tool_input.tool_args)
+        result = await async_get_profile_catalog(
+            hass,
+            base_url=_resolve_profiles_base_url(hass),
+            category=args.get("category"),
+            query=args.get("query"),
+        )
+        return ToolResult(data=result, error="error" in result)
+
+
+class GetProfileTool(Tool):
+    """LLM tool fetching a specific producer profile JSON or the v1 JSON Schema."""
+
+    name = "hvac_fusion__get_profile"
+    title = "Get HVAC producer profile or v1 schema"
+    description = (
+        "Retrieve the full JSON of a remote, local custom, or bundled generic "
+        "producer profile (e.g. 'burnham/alta.json', 'mitsubishi/mxz_xcxxnahz2.json', "
+        "'custom/mitsubishi/my_unit.json'), or pass profile_id='schema' to fetch the "
+        "ETag-cached v1 producer JSON Schema."
+    )
+    annotations = ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=True
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema(
+        {
+            probatio.Required(
+                "profile_id",
+                description=(
+                    "Profile identifier ('<make>/<model>[.json]', "
+                    "'custom/<make>/<model>[.json]', 'generic/<model>[.json]') "
+                    "or 'schema' for the v1 JSON Schema."
+                ),
+            ): _NON_EMPTY_STRING,
+        }
+    )
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Return profile JSON or v1 JSON Schema."""
+        args = self.parameters(tool_input.tool_args)
+        result = await async_get_profile_document(
+            hass,
+            profile_id=args["profile_id"],
+            base_url=_resolve_profiles_base_url(hass),
+        )
         return ToolResult(data=result, error="error" in result)
 
 
@@ -477,7 +589,7 @@ class UpdateCalibrationTool(Tool):
                 "note",
                 description=(
                     "Concise human-readable reason for this calibration update "
-                    "(stored in the rolling calibration_notes audit log)."
+                    "(up to 800 characters; stored in the rolling calibration_notes audit log)."
                 ),
             ): _NON_EMPTY_STRING,
         }
@@ -587,6 +699,8 @@ def async_get_tools(
         tools=[
             GetAdvisorGuideTool(),
             GetUiStructureTool(),
+            GetProfileCatalogTool(),
+            GetProfileTool(),
             SaveCustomProfileTool(),
             DeleteCustomProfileTool(),
             GetDiagnosticSnapshotTool(),
