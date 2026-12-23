@@ -78,6 +78,45 @@ class AdvisorGuideSource(StrEnum):
     BUNDLED = "bundled"
 
 
+class RecoverySourceKind(StrEnum):
+    """Heating source category reported in modeled space recovery rates."""
+
+    HEAT_PUMP = "heat_pump"
+    BOILER = "boiler"
+    FURNACE = "furnace"
+    ALL_SOURCES = "all_sources"
+
+
+class RecoveryRateUnavailableReason(StrEnum):
+    """Reason a modeled space recovery rate could not be computed for a source."""
+
+    LOCKED_OUT_BELOW_OPERATING_ENVELOPE = "locked_out_below_operating_envelope"
+    HYDRONIC_ELEMENTS_NOT_CONFIGURED = "hydronic_elements_not_configured"
+    SHARED_BOILER_SECONDARY = "shared_boiler_secondary"
+    NON_MODULATING_BOILER = "non_modulating_boiler"
+
+
+class ScheduleOrigin(StrEnum):
+    """Storage backend origin of a Home Assistant schedule.* entity."""
+
+    STORAGE = "storage"
+    YAML = "yaml"
+    UNKNOWN = "unknown"
+
+
+class HistoryEntityRole(StrEnum):
+    """Scoped role of an entity exposed by hvac_fusion__get_state_history."""
+
+    SPACE_CLIMATE = "space_climate"
+    PRODUCER_SENSOR = "producer_sensor"
+    DIAGNOSTIC_SENSOR = "diagnostic_sensor"
+    PHYSICAL_EMITTER = "physical_emitter"
+    SPACE_TEMP_SENSOR = "space_temp_sensor"
+    OCCUPANCY_SENSOR = "occupancy_sensor"
+    WINDOW_SENSOR = "window_sensor"
+    OUTDOOR_SENSOR = "outdoor_sensor"
+
+
 CONF_OUTDOOR_TEMPERATURE_ENTITY = "outdoor_temperature_entity"
 CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES = "outdoor_temperature_fallback_entities"
 CONF_SOLAR_EXPORT_ENTITY = "solar_export_entity"
@@ -132,13 +171,18 @@ CONF_DESIGN_GPM = "design_gpm"
 CONF_HEAT_PUMP_SAFETY_BAND_F = "heat_pump_safety_band_f"
 DEFAULT_HEAT_PUMP_SAFETY_BAND_F = 5.0
 
-# Experimental prototype defaults (tuned to Burnham Alta 150 + UPS26-99F Speed II +
-# hybrid 1st-floor fin-tube/kickspaces; see Generalization Roadmap for future UI config).
-DEFAULT_BOILER_PRIMARY_FLOW_GPM = 14.0
+# Generic modulating boiler defaults (matching hvac_crossover.ModulatingBoilerProducer).
+# System-specific overrides (demand-ramp curves, primary flow, hydronic elements, load_factor)
+# are configured explicitly via Options -> Advanced or the MCP calibration tools.
+DEFAULT_BOILER_PRIMARY_FLOW_GPM = 12.0
 DEFAULT_DEMAND_RAMP_BASE_TEMP_F = 135.0
 DEFAULT_DEMAND_RAMP_RATE_F_PER_MIN = 0.5  # 10°F per 20 minutes continuous rate
 DEFAULT_DEMAND_RAMP_MAX_TEMP_F = 180.0
 DEFAULT_RAPID_RECOVERY_DURATION_MINUTES = 90
+
+CONF_CALIBRATION_NOTES = "calibration_notes"
+MAX_CALIBRATION_NOTES = 25
+CONFIG_BACKUP_SCHEMA_VERSION = 1
 
 CONF_PRODUCERS = "producers"
 CONF_SPACES = "spaces"

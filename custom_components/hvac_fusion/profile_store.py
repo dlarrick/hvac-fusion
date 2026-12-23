@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DEFAULT_PROFILES_BASE_URL, DOMAIN
+from .const import CONF_PRODUCERS, CONF_PROFILE, DEFAULT_PROFILES_BASE_URL, DOMAIN
 from .profile_validator import validate_producer_profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -22,6 +24,7 @@ _LOGGER = logging.getLogger(__name__)
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
 _DEFAULT_URL_TEMPLATE = "producers/{id}.json"
 CUSTOM_PROFILE_PREFIX = "custom/"
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 
 
 def normalize_profile_id(profile_str: str) -> str:
@@ -61,6 +64,23 @@ def get_profile_cache_dir(hass: HomeAssistant | None) -> Path | None:
     return None
 
 
+def safe_contained_path(root: Path, *rel_parts: str) -> Path | None:
+    """Resolve `root / rel_parts` strictly inside `root`, rejecting symlinks or traversal."""
+    try:
+        resolved_root = root.resolve()
+        candidate = root.joinpath(*rel_parts)
+        curr = candidate
+        while curr != root and curr != curr.parent:
+            if curr.is_symlink():
+                return None
+            curr = curr.parent
+        if not candidate.resolve().is_relative_to(resolved_root):
+            return None
+        return candidate
+    except (OSError, ValueError):
+        return None
+
+
 def resolve_profile_path(profile_str: str, hass: HomeAssistant | None = None) -> str:
     """Find profile JSON in bundled hvac_crossover, local cache, or user path."""
     if os.path.isabs(profile_str) and os.path.exists(profile_str):
@@ -69,13 +89,15 @@ def resolve_profile_path(profile_str: str, hass: HomeAssistant | None = None) ->
     try:
         import hvac_crossover
 
-        pkg_dir = os.path.dirname(hvac_crossover.__file__)
-        pkg_profiles_dir = os.path.join(pkg_dir, "profiles", "producers")
-        candidate = os.path.join(pkg_profiles_dir, profile_str)
-        if not candidate.endswith(".json"):
-            candidate += ".json"
-        if os.path.exists(candidate):
-            return candidate
+        pkg_profiles_root = (
+            Path(os.path.dirname(hvac_crossover.__file__)) / "profiles" / "producers"
+        )
+        rel_name = (
+            profile_str if profile_str.endswith(".json") else f"{profile_str}.json"
+        )
+        candidate = safe_contained_path(pkg_profiles_root, rel_name)
+        if candidate is not None and candidate.is_file():
+            return str(candidate)
     except ImportError:
         pass
 
@@ -84,26 +106,23 @@ def resolve_profile_path(profile_str: str, hass: HomeAssistant | None = None) ->
         profile_id = normalize_profile_id(profile_str)
         if profile_id.startswith(CUSTOM_PROFILE_PREFIX):
             rel_custom = profile_id[len(CUSTOM_PROFILE_PREFIX) :]
-            custom_root = (cache_dir / "custom").resolve()
-            custom_path = cache_dir / "custom" / f"{rel_custom}.json"
-            if (
-                custom_path.resolve().is_relative_to(custom_root)
-                and custom_path.is_file()
-            ):
+            custom_path = safe_contained_path(
+                cache_dir / "custom", f"{rel_custom}.json"
+            )
+            if custom_path is not None and custom_path.is_file():
                 return str(custom_path)
         else:
-            producers_root = (cache_dir / "producers").resolve()
-            cached_path = cache_dir / "producers" / f"{profile_id}.json"
-            if (
-                cached_path.resolve().is_relative_to(producers_root)
-                and cached_path.is_file()
-            ):
+            cached_path = safe_contained_path(
+                cache_dir / "producers", f"{profile_id}.json"
+            )
+            if cached_path is not None and cached_path.is_file():
                 return str(cached_path)
 
-    if os.path.exists(profile_str):
-        return profile_str
-    if os.path.exists(profile_str + ".json"):
-        return profile_str + ".json"
+    if ".." not in Path(profile_str).parts:
+        if os.path.exists(profile_str):
+            return profile_str
+        if os.path.exists(profile_str + ".json"):
+            return profile_str + ".json"
 
     return profile_str
 
@@ -293,18 +312,16 @@ def _scan_custom_profiles_sync(custom_dir: Path) -> list[dict[str, Any]]:
     """Synchronously scan locally saved custom/<make>/<model>.json profiles."""
     if not custom_dir.is_dir():
         return []
-    resolved_root = custom_dir.resolve()
     entries: list[dict[str, Any]] = []
     for path in sorted(custom_dir.rglob("*.json")):
-        if path.is_symlink():
-            continue
         try:
-            if not path.resolve().is_relative_to(resolved_root):
-                continue
             rel = path.relative_to(custom_dir)
             if len(rel.parts) != 2:
                 continue
-            data = json.loads(path.read_text(encoding="utf-8"))
+            safe_path = safe_contained_path(custom_dir, *rel.parts)
+            if safe_path is None:
+                continue
+            data = json.loads(safe_path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 continue
         except (OSError, json.JSONDecodeError, ValueError):
@@ -357,11 +374,10 @@ def _save_custom_profile_sync(
     formatted: str,
 ) -> tuple[Path, bool]:
     """Atomically verify containment and write a custom profile on the executor."""
-    custom_root = (cache_dir / "custom").resolve()
-    target_path = cache_dir / "custom" / manufacturer_slug / f"{model_slug}.json"
-    if target_path.is_symlink() or not target_path.resolve().is_relative_to(
-        custom_root
-    ):
+    target_path = safe_contained_path(
+        cache_dir / "custom", manufacturer_slug, f"{model_slug}.json"
+    )
+    if target_path is None:
         raise ValueError("Resolved custom profile path escapes storage directory.")
     overwrote = target_path.is_file()
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -395,6 +411,119 @@ async def async_save_custom_profile(
     profile_id = f"{CUSTOM_PROFILE_PREFIX}{manufacturer_slug}/{model_slug}.json"
     _LOGGER.info("Saved custom producer profile %s to %s", profile_id, target_path)
     return profile_id, target_path, overwrote
+
+
+def _delete_custom_profile_sync(
+    cache_dir: Path,
+    manufacturer_slug: str,
+    model_slug: str,
+) -> bool:
+    """Verify containment and delete a custom profile file on the executor."""
+    custom_root = cache_dir / "custom"
+    target_path = safe_contained_path(
+        custom_root, manufacturer_slug, f"{model_slug}.json"
+    )
+    if target_path is None:
+        raise ValueError("Resolved custom profile path escapes storage directory.")
+    if not target_path.is_file():
+        return False
+    target_path.unlink()
+    parent_dir = target_path.parent
+    try:
+        if (
+            parent_dir != custom_root
+            and parent_dir.is_dir()
+            and not any(parent_dir.iterdir())
+        ):
+            parent_dir.rmdir()
+    except OSError:
+        pass
+    return True
+
+
+async def async_delete_custom_profile(
+    hass: HomeAssistant,
+    manager: Any | None,
+    profile_id: str,
+) -> dict[str, Any]:
+    """Delete an unreferenced local custom producer profile."""
+    norm = normalize_profile_id(str(profile_id or ""))
+    if not norm.startswith(CUSTOM_PROFILE_PREFIX):
+        return {
+            "error": (
+                f"Only local custom profiles ('{CUSTOM_PROFILE_PREFIX}<make>/<model>.json') "
+                f"can be deleted; got {profile_id!r}."
+            )
+        }
+    rel = norm[len(CUSTOM_PROFILE_PREFIX) :]
+    parts = rel.split("/")
+    if len(parts) != 2 or not all(_SLUG_RE.match(p) for p in parts):
+        return {
+            "error": (
+                f"Invalid custom profile ID {profile_id!r}; expected "
+                "'custom/<manufacturer_slug>/<model_slug>.json'."
+            )
+        }
+    manufacturer_slug, model_slug = parts
+
+    referencing_set: set[str] = set()
+    producer_sources: list[Mapping[str, Any]] = []
+    if manager is not None:
+        m_prods = (getattr(manager, "conf", None) or {}).get(CONF_PRODUCERS)
+        if isinstance(m_prods, Mapping):
+            producer_sources.append(m_prods)
+    config_entries = getattr(hass, "config_entries", None)
+    if config_entries is not None and hasattr(config_entries, "async_entries"):
+        for entry in config_entries.async_entries(DOMAIN):
+            for mapping in (entry.data, entry.options):
+                e_prods = (
+                    mapping.get(CONF_PRODUCERS)
+                    if isinstance(mapping, Mapping)
+                    else None
+                )
+                if isinstance(e_prods, Mapping):
+                    producer_sources.append(e_prods)
+    for producers in producer_sources:
+        for p_id, p_conf in producers.items():
+            if (
+                isinstance(p_conf, Mapping)
+                and p_conf.get(CONF_PROFILE)
+                and normalize_profile_id(str(p_conf[CONF_PROFILE])) == norm
+            ):
+                referencing_set.add(str(p_id))
+
+    if referencing_set:
+        referencing = sorted(referencing_set)
+        return {
+            "error": (
+                f"Cannot delete custom profile '{norm}.json' while still "
+                f"referenced by producer(s): {', '.join(referencing)}. "
+                "Switch those producers to another profile via "
+                "hvac_fusion__update_calibration first."
+            ),
+            "referencing_producers": referencing,
+        }
+
+    cache_dir = get_profile_cache_dir(hass)
+    if cache_dir is None:
+        return {"error": "Home Assistant storage path is unavailable."}
+
+    try:
+        existed = await hass.async_add_executor_job(
+            _delete_custom_profile_sync,
+            cache_dir,
+            manufacturer_slug,
+            model_slug,
+        )
+    except (OSError, ValueError) as err:
+        return {"error": str(err)}
+
+    if not existed:
+        return {"error": f"Custom profile '{norm}.json' was not found."}
+
+    canonical_id = f"{norm}.json"
+    _LOGGER.info("Deleted custom producer profile %s", canonical_id)
+    return {"deleted_profile_id": canonical_id, "deleted": True}
 
 
 async def async_ensure_profiles(

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ID
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN
+from .const import DEFAULT_HEAT_PUMP_SAFETY_BAND_F, DOMAIN
+from .cost_tracker import estimate_space_recovery_rates
 
 
 async def async_get_config_entry_diagnostics(
@@ -31,12 +33,15 @@ async def async_get_config_entry_diagnostics(
         return payload
 
     spaces_synthesis: dict[str, Any] = {}
+    space_temps: dict[str, float] = {}
     for s_conf in manager.spaces_config:
         s_id = s_conf.get(CONF_ID)
         if not s_id:
             continue
         syn = manager.get_space_temp_synthesis(s_conf)
         spaces_synthesis[s_id] = syn.to_diagnostics_dict()
+        if syn.comfort_temp is not None:
+            space_temps[s_id] = syn.comfort_temp
 
     last_plan = getattr(manager, "last_plan", None)
     plan_diag: dict[str, Any] | None = None
@@ -62,6 +67,28 @@ async def async_get_config_entry_diagnostics(
         update_state=False
     )
 
+    coordinator = getattr(manager, "coordinator", None)
+    coord_cfg = getattr(coordinator, "config", None)
+    safety_band = getattr(
+        coord_cfg,
+        "heat_pump_min_temp_safety_band_f",
+        DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+    )
+    get_call_mins = getattr(manager, "_get_boiler_call_minutes", None)
+    boiler_call_mins = (
+        get_call_mins(datetime.now(UTC)) if callable(get_call_mins) else {}
+    )
+    modeled_recovery_rates = estimate_space_recovery_rates(
+        topology=getattr(manager, "topology", None),
+        outdoor_temp=outdoor_val,
+        space_temps=space_temps,
+        plan=last_plan,
+        boiler_call_minutes=boiler_call_mins,
+        safety_band_f=float(safety_band)
+        if isinstance(safety_band, (int, float)) and not isinstance(safety_band, bool)
+        else DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+    )
+
     payload["runtime"] = {
         "loaded": True,
         "control_enabled": manager.control_enabled,
@@ -74,6 +101,7 @@ async def async_get_config_entry_diagnostics(
         },
         "cost_estimates": dict(manager.cost_estimates),
         "emitter_compensation": dict(getattr(manager, "_emitter_compensation", {})),
+        "modeled_recovery_rates": modeled_recovery_rates,
         "plan_diagnostics": plan_diag,
     }
     payload["space_temperature_synthesis"] = spaces_synthesis

@@ -1,5 +1,5 @@
 """Tests for rapid recovery comfort lever, multi-source actuation, boiler demand-ramp
-call-duration tracking, and experimental Victorian hydronic topology defaults.
+call-duration tracking, and explicit hydronic topology configuration.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -156,6 +156,7 @@ async def test_rapid_recovery_service_and_multisource_actuation(
                 CONF_TYPE: "modulating_boiler",
                 CONF_NOMINAL_BTU: 150000.0,
                 CONF_FUEL_TYPE: "natural_gas",
+                CONF_RESET_MODE: BoilerResetMode.DEMAND_RAMP.value,
             },
         },
         CONF_SPACES: [
@@ -259,6 +260,7 @@ async def test_boiler_call_duration_tracking_and_producer_diagnostics(
                 CONF_TYPE: "modulating_boiler",
                 CONF_NOMINAL_BTU: 150000.0,
                 CONF_FUEL_TYPE: "natural_gas",
+                CONF_RESET_MODE: BoilerResetMode.DEMAND_RAMP.value,
             },
         },
         CONF_SPACES: [
@@ -318,20 +320,21 @@ async def test_boiler_call_duration_tracking_and_producer_diagnostics(
 
 
 def test_topology_experimental_defaults_and_explicit_overrides() -> None:
-    """Verify Victorian house-tuned defaults apply cleanly and explicit config overrides them."""
+    """Verify clean generic defaults apply when omitted and explicit hydronic config is honored."""
     hass = MagicMock(spec=HomeAssistant)
     conf = {
         CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
         CONF_TARIFFS: {CONF_ELECTRIC_COST_PER_KWH: 0.25, CONF_GAS_COST_PER_THERM: 1.88},
         CONF_PRODUCERS: {
-            "alta150": {
+            "generic_boiler": {
                 CONF_TYPE: "modulating_boiler",
                 CONF_NOMINAL_BTU: 150000.0,
             },
-            "fixed_boiler": {
+            "ramp_boiler": {
                 CONF_TYPE: "modulating_boiler",
-                CONF_NOMINAL_BTU: 100000.0,
-                CONF_RESET_MODE: "fixed",
+                CONF_NOMINAL_BTU: 150000.0,
+                CONF_RESET_MODE: BoilerResetMode.DEMAND_RAMP.value,
+                CONF_PRIMARY_FLOW_GPM: 14.0,
             },
         },
         CONF_SPACES: [
@@ -341,7 +344,7 @@ def test_topology_experimental_defaults_and_explicit_overrides() -> None:
                 CONF_EMITTERS: [
                     {
                         CONF_TYPE: "hydronic",
-                        CONF_PRODUCER: "alta150",
+                        CONF_PRODUCER: "generic_boiler",
                         CONF_ZONE_ID: "z1",
                     }
                 ],
@@ -350,11 +353,16 @@ def test_topology_experimental_defaults_and_explicit_overrides() -> None:
                 CONF_ID: "primary_br",
                 CONF_NAME: "Primary Bedroom",
                 CONF_SHARED_BOILER_ROLE: "primary",
+                CONF_LOAD_FACTOR: 1.35,
                 CONF_EMITTERS: [
                     {
                         CONF_TYPE: "hydronic",
-                        CONF_PRODUCER: "alta150",
+                        CONF_PRODUCER: "ramp_boiler",
                         CONF_ZONE_ID: "z2",
+                        CONF_DESIGN_GPM: 3.3,
+                        CONF_HYDRONIC_ELEMENTS: [
+                            {"emitter_type": "fin_tube_baseboard", "length_ft": 46.0}
+                        ],
                     }
                 ],
             },
@@ -365,8 +373,11 @@ def test_topology_experimental_defaults_and_explicit_overrides() -> None:
                 CONF_EMITTERS: [
                     {
                         CONF_TYPE: "hydronic",
-                        CONF_PRODUCER: "alta150",
+                        CONF_PRODUCER: "ramp_boiler",
                         CONF_ZONE_ID: "z2",
+                        CONF_HYDRONIC_ELEMENTS: [
+                            {"emitter_type": "fin_tube_baseboard", "length_ft": 46.0}
+                        ],
                     }
                 ],
             },
@@ -377,7 +388,7 @@ def test_topology_experimental_defaults_and_explicit_overrides() -> None:
                 CONF_EMITTERS: [
                     {
                         CONF_TYPE: "hydronic",
-                        CONF_PRODUCER: "fixed_boiler",
+                        CONF_PRODUCER: "generic_boiler",
                         CONF_ZONE_ID: "z2",
                         CONF_HYDRONIC_ELEMENTS: [
                             {"emitter_type": "fin_tube_baseboard", "length_ft": 30.0}
@@ -391,21 +402,24 @@ def test_topology_experimental_defaults_and_explicit_overrides() -> None:
     manager = HvacFusionManager(hass, conf)
     topo = manager._build_topology()
 
-    alta = topo.get_producer("alta150")
-    fixed = topo.get_producer("fixed_boiler")
-    assert alta.reset_mode == BoilerResetMode.DEMAND_RAMP
-    assert alta.primary_flow_gpm == 14.0
-    assert fixed.reset_mode == BoilerResetMode.FIXED
+    generic = topo.get_producer("generic_boiler")
+    ramp = topo.get_producer("ramp_boiler")
+    assert generic.reset_mode == BoilerResetMode.FIXED
+    assert generic.primary_flow_gpm == 12.0
+    assert ramp.reset_mode == BoilerResetMode.DEMAND_RAMP
+    assert ramp.primary_flow_gpm == 14.0
 
     ff = next(s for s in topo.spaces if s.id == "first_floor_leader")
     pbr = next(s for s in topo.spaces if s.id == "primary_br")
     guest = next(s for s in topo.spaces if s.id == "guest_room")
     sf = next(s for s in topo.spaces if s.id == "second_floor")
-    assert ff.load_factor == 1.35
-    assert len(ff.emitters[0].elements) == 3  # 31ft fin-tube + K120 + K84
-    assert ff.emitters[0].design_gpm == 4.2
+    # Unconfigured space receives clean generic defaults (no hardcoded Victorian bias)
+    assert ff.load_factor == 1.0
+    assert ff.emitters[0].elements == ()
+    assert ff.emitters[0].design_gpm == 3.5
 
-    # Shared zone z2: PRIMARY owns the 46 ft radiation; SECONDARY gets empty elements=()
+    # Shared zone z2: PRIMARY owns explicit 46 ft radiation; SECONDARY always gets elements=()
+    assert pbr.load_factor == 1.35
     assert len(pbr.emitters[0].elements) == 1
     assert pbr.emitters[0].elements[0].length_ft == 46.0
     assert pbr.emitters[0].design_gpm == 3.3
@@ -446,6 +460,7 @@ async def test_boiler_timer_h1_m1_cold_idle_and_physical_telemetry(
                 CONF_TYPE: "modulating_boiler",
                 CONF_NOMINAL_BTU: 150000.0,
                 CONF_FUEL_TYPE: "natural_gas",
+                CONF_RESET_MODE: BoilerResetMode.DEMAND_RAMP.value,
             },
         },
         CONF_SPACES: [
@@ -695,6 +710,7 @@ async def test_cost_estimates_h3_blended_supplemental_cost(
                 CONF_TYPE: "modulating_boiler",
                 CONF_NOMINAL_BTU: 150000.0,
                 CONF_FUEL_TYPE: "natural_gas",
+                CONF_RESET_MODE: BoilerResetMode.DEMAND_RAMP.value,
             },
         },
         CONF_SPACES: [
@@ -769,6 +785,7 @@ async def test_dispatch_m3_shared_zone_primary_target_not_overwritten_by_seconda
                 CONF_TYPE: "modulating_boiler",
                 CONF_NOMINAL_BTU: 150000.0,
                 CONF_FUEL_TYPE: "natural_gas",
+                CONF_RESET_MODE: BoilerResetMode.DEMAND_RAMP.value,
             },
         },
         CONF_SPACES: [
@@ -889,13 +906,13 @@ def test_topology_m4_defensive_parsing_and_m5_condensing_state_str() -> None:
     manager = HvacFusionManager(hass, conf)
     topo = manager._build_topology()
     alta = topo.get_producer("alta150")
-    assert alta.primary_flow_gpm == 14.0
+    assert alta.primary_flow_gpm == 12.0
     assert alta.demand_ramp_base_temp_f == 135.0
-    assert alta.reset_mode == BoilerResetMode.DEMAND_RAMP
+    assert alta.reset_mode == BoilerResetMode.FIXED
 
     ff = next(s for s in topo.spaces if s.id == "first_floor")
-    assert ff.load_factor == 1.35
-    # Standalone CONF_DESIGN_GPM overrides z1 default 4.2 without needing CONF_HYDRONIC_ELEMENTS
+    assert ff.load_factor == 1.0
+    # Standalone CONF_DESIGN_GPM overrides generic default without needing CONF_HYDRONIC_ELEMENTS
     assert ff.emitters[0].design_gpm == 5.5
 
     custom = next(s for s in topo.spaces if s.id == "custom_room")
@@ -933,6 +950,9 @@ def test_h1_estimate_emitter_capacity_btu_fallback_supply_temperature() -> None:
                         CONF_TYPE: "hydronic",
                         CONF_PRODUCER: "alta150",
                         CONF_ZONE_ID: "z1",
+                        CONF_HYDRONIC_ELEMENTS: [
+                            {"emitter_type": "fin_tube_baseboard", "length_ft": 31.0}
+                        ],
                     }
                 ],
             }

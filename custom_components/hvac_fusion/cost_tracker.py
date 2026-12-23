@@ -8,12 +8,14 @@ library or `hvac-crossover` utilities extra.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime
 from typing import Any
 
 from hvac_crossover import (
     DualFuelCoordinator,
     FuelType,
+    FurnaceProducer,
     HvacAction,
     HvacMode,
     HydronicEmitter,
@@ -28,7 +30,12 @@ from hvac_crossover import (
     TariffSchedule,
 )
 
-from .const import DispatchEfficiencyStatus
+from .const import (
+    DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+    DispatchEfficiencyStatus,
+    RecoveryRateUnavailableReason,
+    RecoverySourceKind,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,6 +94,181 @@ def estimate_emitter_capacity_btu(
                 return q_out
         return max(1.0, load_btu)
     return max(1.0, load_btu)
+
+
+def estimate_space_recovery_rates(
+    topology: SystemTopology | None,
+    outdoor_temp: float | None,
+    space_temps: dict[str, float],
+    plan: Any | None = None,
+    boiler_call_minutes: dict[str, float] | None = None,
+    safety_band_f: float = DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+) -> dict[str, dict[str, Any]]:
+    """Compute per-space modeled warm-up rates (°F/hr and min/°F) per heating source.
+
+    Uses `Space.estimated_heat_loss_btu_per_hr`, `Space.thermal_capacitance_btu_per_f`,
+    and physical emitter capacity estimates so an advisor can compare modeled recovery
+    against observed Recorder warm-up slopes and tune `envelope_score`, `thermal_mass`,
+    `load_factor`, or `hydronic_elements`.
+    """
+    if (
+        topology is None
+        or outdoor_temp is None
+        or isinstance(outdoor_temp, bool)
+        or not isinstance(outdoor_temp, (int, float))
+        or not math.isfinite(outdoor_temp)
+    ):
+        return {}
+
+    call_mins = boiler_call_minutes or {}
+    furnace_space_counts: dict[str, int] = {}
+    for sp in topology.spaces:
+        seen_furnaces: set[str] = set()
+        for em in sp.emitters:
+            prod = topology.get_producer(em.producer_id)
+            if isinstance(prod, FurnaceProducer) and prod.id not in seen_furnaces:
+                seen_furnaces.add(prod.id)
+                furnace_space_counts[prod.id] = furnace_space_counts.get(prod.id, 0) + 1
+
+    results: dict[str, dict[str, Any]] = {}
+    for space in topology.spaces:
+        room_temp = space_temps.get(space.id)
+        if (
+            room_temp is None
+            or isinstance(room_temp, bool)
+            or not isinstance(room_temp, (int, float))
+            or not math.isfinite(room_temp)
+        ):
+            continue
+        capacitance = space.thermal_capacitance_btu_per_f
+        if capacitance <= 0 or not math.isfinite(capacitance):
+            continue
+
+        heat_loss = space.estimated_heat_loss_btu_per_hr(room_temp, outdoor_temp)
+        source_caps: dict[RecoverySourceKind, float] = {}
+        hp_caps_by_odu: dict[str, float] = {}
+        uncalibrated_sources: dict[
+            RecoverySourceKind, RecoveryRateUnavailableReason
+        ] = {}
+
+        for emitter in space.emitters:
+            producer = topology.get_producer(emitter.producer_id)
+            if producer is None:
+                continue
+
+            if isinstance(emitter, MiniSplitHead) and isinstance(
+                producer, InverterHeatPumpProducer
+            ):
+                if not producer.is_within_envelope(
+                    outdoor_temp, safety_band_f=safety_band_f
+                ):
+                    uncalibrated_sources.setdefault(
+                        RecoverySourceKind.HEAT_PUMP,
+                        RecoveryRateUnavailableReason.LOCKED_OUT_BELOW_OPERATING_ENVELOPE,
+                    )
+                    continue
+                cap = estimate_emitter_capacity_btu(
+                    emitter=emitter,
+                    producer=producer,
+                    outdoor_temp=outdoor_temp,
+                    room_temp=room_temp,
+                    load_btu=heat_loss,
+                    plan=plan,
+                )
+                hp_caps_by_odu[producer.id] = hp_caps_by_odu.get(producer.id, 0.0) + cap
+            elif isinstance(emitter, HydronicEmitter):
+                if space.shared_boiler_role == SharedBoilerRole.SECONDARY:
+                    uncalibrated_sources.setdefault(
+                        RecoverySourceKind.BOILER,
+                        RecoveryRateUnavailableReason.SHARED_BOILER_SECONDARY,
+                    )
+                elif not isinstance(producer, ModulatingBoilerProducer):
+                    uncalibrated_sources.setdefault(
+                        RecoverySourceKind.BOILER,
+                        RecoveryRateUnavailableReason.NON_MODULATING_BOILER,
+                    )
+                elif emitter.elements:
+                    cap = estimate_emitter_capacity_btu(
+                        emitter=emitter,
+                        producer=producer,
+                        outdoor_temp=outdoor_temp,
+                        room_temp=room_temp,
+                        load_btu=heat_loss,
+                        plan=plan,
+                        call_minutes=call_mins.get(producer.id, 0.0),
+                    )
+                    source_caps[RecoverySourceKind.BOILER] = (
+                        source_caps.get(RecoverySourceKind.BOILER, 0.0) + cap
+                    )
+                else:
+                    uncalibrated_sources.setdefault(
+                        RecoverySourceKind.BOILER,
+                        RecoveryRateUnavailableReason.HYDRONIC_ELEMENTS_NOT_CONFIGURED,
+                    )
+            elif isinstance(producer, FurnaceProducer):
+                nom = getattr(producer, "nominal_btu", 0.0) or 0.0
+                afue = getattr(producer, "rated_afue", 0.80) or 0.80
+                share = max(1, furnace_space_counts.get(producer.id, 1))
+                if nom > 0:
+                    source_caps[RecoverySourceKind.FURNACE] = (
+                        source_caps.get(RecoverySourceKind.FURNACE, 0.0)
+                        + (nom * afue) / share
+                    )
+
+        # Cap per-ODU mini-split head sum at the outdoor unit's actual capacity at outdoor_temp
+        if hp_caps_by_odu:
+            total_hp_cap = 0.0
+            for odu_id, head_sum in hp_caps_by_odu.items():
+                odu = topology.get_producer(odu_id)
+                if isinstance(odu, InverterHeatPumpProducer):
+                    odu_max = odu.max_capacity_at(outdoor_temp)
+                    total_hp_cap += min(head_sum, odu_max) if odu_max > 0 else head_sum
+                else:
+                    total_hp_cap += head_sum
+            source_caps[RecoverySourceKind.HEAT_PUMP] = total_hp_cap
+
+        sources_out: dict[str, dict[str, Any]] = {}
+        for kind, cap in source_caps.items():
+            net_btu = cap - heat_loss
+            rate_f_hr = net_btu / capacitance
+            sources_out[kind.value] = {
+                "capacity_btu_per_hr": round(cap, 1),
+                "net_btu_per_hr": round(net_btu, 1),
+                "rate_f_per_hr": round(rate_f_hr, 2),
+                "min_per_f": round(60.0 / rate_f_hr, 1) if rate_f_hr > 0.05 else None,
+            }
+        for kind, reason in uncalibrated_sources.items():
+            if kind.value not in sources_out:
+                sources_out[kind.value] = {
+                    "capacity_btu_per_hr": None,
+                    "net_btu_per_hr": None,
+                    "rate_f_per_hr": None,
+                    "min_per_f": None,
+                    "note": reason.value,
+                }
+
+        if len(source_caps) >= 2:
+            combined_cap = sum(source_caps.values())
+            combined_net = combined_cap - heat_loss
+            combined_rate = combined_net / capacitance
+            sources_out[RecoverySourceKind.ALL_SOURCES.value] = {
+                "capacity_btu_per_hr": round(combined_cap, 1),
+                "net_btu_per_hr": round(combined_net, 1),
+                "rate_f_per_hr": round(combined_rate, 2),
+                "min_per_f": (
+                    round(60.0 / combined_rate, 1) if combined_rate > 0.05 else None
+                ),
+            }
+
+        results[space.id] = {
+            "room_temp_f": round(room_temp, 2),
+            "outdoor_temp_f": round(outdoor_temp, 2),
+            "heat_loss_btu_per_hr": round(heat_loss, 1),
+            "thermal_capacitance_btu_per_f": round(capacitance, 1),
+            "sources": sources_out,
+        }
+
+    return results
 
 
 class CostTracker:

@@ -24,6 +24,7 @@ from homeassistant.components.climate import (
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_TEMPERATURE,
+    CONF_ENTITY_ID,
     CONF_ID,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -31,6 +32,8 @@ from homeassistant.const import (
 from hvac_crossover import HvacMode, RecoveryMode, SharedBoilerRole
 
 from .const import (
+    CONF_SENSOR_KIND,
+    CONF_TEMP_SENSORS,
     DEFAULT_COOL_TO,
     DEFAULT_HEAT_TO,
     DEFAULT_MAX_COMFORT_BOOST_F,
@@ -40,6 +43,7 @@ from .const import (
     SENSOR_COMPENSATION_HYSTERESIS_RATIO,
     EmitterConfigType,
     SensorCompensationFallbackReason,
+    TempSensorKind,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,7 +67,7 @@ def _parse_finite_float(val: Any) -> float | None:
         return None
     try:
         parsed = float(val)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
     return parsed if math.isfinite(parsed) else None
 
@@ -73,6 +77,35 @@ def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
+
+
+def _mini_split_uses_external_sensor(
+    space_conf: dict[str, Any] | None, entity_id: str | None
+) -> bool:
+    """Return True if a mini-split entity is explicitly configured with a non-onboard sensor kind.
+
+    Mini-splits using remote wall sensors (e.g. MHK2/PAR-40), IR magic-eye, or
+    external temperature injection (e.g. ESPHome CN105) report accurate room
+    temperature even while off or immediately at turn-on, so they do not need
+    the unpurged onboard-thermistor guard.
+    """
+    if not isinstance(space_conf, dict) or not entity_id:
+        return False
+    raw_pool = space_conf.get(CONF_TEMP_SENSORS)
+    if not isinstance(raw_pool, list):
+        return False
+    valid_non_onboard = {
+        k.value for k in TempSensorKind if k != TempSensorKind.EMITTER_ONBOARD
+    }
+    for entry in raw_pool:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get(CONF_ENTITY_ID) or "").strip() != entity_id:
+            continue
+        raw_kind = str(entry.get(CONF_SENSOR_KIND) or "").strip().lower()
+        if raw_kind in valid_non_onboard:
+            return True
+    return False
 
 
 def _is_mini_split_in_purge_window(
@@ -177,9 +210,13 @@ def _compute_compensated_target(
                 comfort_temp=comfort_temp,
             )
 
-        if is_mini_split and (
-            raw_mode == HVACMode.OFF
-            or _is_mini_split_in_purge_window(manager, entity_id, state)
+        if (
+            is_mini_split
+            and not _mini_split_uses_external_sensor(space_conf, entity_id)
+            and (
+                raw_mode == HVACMode.OFF
+                or _is_mini_split_in_purge_window(manager, entity_id, state)
+            )
         ):
             return _revert(
                 SensorCompensationFallbackReason.MINI_SPLIT_OFF_UNPURGED,

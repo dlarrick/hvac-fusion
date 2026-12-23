@@ -20,6 +20,7 @@ from .profile_store import (
     _load_json_file,
     _write_json_file,
     _write_text_file,
+    safe_contained_path,
 )
 from .profile_validator import SLUG_RE
 
@@ -135,9 +136,10 @@ def get_advisor_cache_dir(hass: HomeAssistant | None) -> Path | None:
     return None
 
 
-def _read_text_file(path: Path) -> str | None:
-    """Synchronously read UTF-8 text from disk, returning None on failure."""
-    if not path.is_file() or path.is_symlink():
+def _read_contained_text(root: Path, *rel_parts: str) -> str | None:
+    """Synchronously read UTF-8 text strictly within `root`, returning None on failure."""
+    path = safe_contained_path(root, *rel_parts)
+    if path is None or not path.is_file():
         return None
     try:
         return path.read_text(encoding="utf-8")
@@ -280,8 +282,9 @@ async def _async_load_bundled_guide(
     meta = _BUNDLED_GUIDES.get(topic)
     if meta is None:
         return None
-    bundled_path = _BUNDLED_GUIDES_DIR / meta["file"]
-    content = await hass.async_add_executor_job(_read_text_file, bundled_path)
+    content = await hass.async_add_executor_job(
+        _read_contained_text, _BUNDLED_GUIDES_DIR, meta["file"]
+    )
     if content is None:
         return None
     return {
@@ -341,8 +344,10 @@ async def async_get_advisor_guide(
                     etags = loaded_etags
 
             cached_text = (
-                await hass.async_add_executor_job(_read_text_file, skill_path)
-                if skill_path is not None
+                await hass.async_add_executor_job(
+                    _read_contained_text, cache_dir / "skills", f"{cleaned_topic}.md"
+                )
+                if cache_dir is not None
                 else None
             )
             if (
