@@ -39,11 +39,41 @@ _BUNDLED_GUIDES: dict[str, dict[str, str]] = {
         "title": "Equipment Profile Builder",
         "description": (
             "Research authoritative NEEP/AHRI/submittal data to build a schema-valid "
-            "v1 HVAC producer profile, install it locally in HVAC Fusion, and format "
-            "a PR for hvac-profiles."
+            "v1 HVAC producer profile, install it locally in HVAC Fusion, manage "
+            "custom-to-upstream migration, and format a PR for hvac-profiles."
         ),
         "file": "equipment_profile_builder.md",
-    }
+    },
+    "fusion_commissioning_and_sensors": {
+        "id": "fusion_commissioning_and_sensors",
+        "title": "HVAC Fusion Commissioning & Sensor Curation",
+        "description": (
+            "Audit outdoor temperature failover, HA Area assignments, space "
+            "temperature/occupancy sensors (including remote/external mini-split "
+            "sensors), and modulating boiler/hydronic radiation parameters."
+        ),
+        "file": "fusion_commissioning_and_sensors.md",
+    },
+    "fusion_physics_calibration": {
+        "id": "fusion_physics_calibration",
+        "title": "HVAC Fusion Metered Physics Calibration",
+        "description": (
+            "Calibrate per-space envelope_score, load_factor, and thermal_mass "
+            "against Home Assistant utility meters, Recorder state history, and "
+            "modeled recovery rates."
+        ),
+        "file": "fusion_physics_calibration.md",
+    },
+    "fusion_schedule_efficiency_audit": {
+        "id": "fusion_schedule_efficiency_audit",
+        "title": "HVAC Fusion 7-Day Schedule & Efficiency Audit",
+        "description": (
+            "Audit and optimize 7-day native Home Assistant heating/cooling "
+            "schedules and review monthly dual-fuel savings using heat-pump "
+            "part-load, boiler condensing, and thermal-mass physics."
+        ),
+        "file": "fusion_schedule_efficiency_audit.md",
+    },
 }
 
 

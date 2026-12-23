@@ -34,6 +34,7 @@ from .history_io import (
 from .profile_store import async_delete_custom_profile, async_save_custom_profile
 from .profile_validator import validate_producer_profile
 from .schedule_io import async_get_space_schedules, async_update_space_schedule
+from .ui_structure import async_get_ui_structure
 
 _NON_EMPTY_STRING = probatio.All(str, probatio.Strip, probatio.NonEmpty())
 
@@ -41,8 +42,11 @@ _ADVISOR_PROMPT = (
     "HVAC Fusion advisor tools are available on this API. Call "
     "hvac_fusion__get_advisor_guide(topic='index') to fetch relevant workflow "
     "guides before building custom equipment profiles or calibrating spaces, "
-    "boilers, or schedules. Before writing calibration changes, consider calling "
-    "hvac_fusion__export_config_backup so the user can restore if needed."
+    "boilers, or schedules. Call hvac_fusion__get_ui_structure when guiding "
+    "the user through GUI-only configuration menus (such as adding/deleting "
+    "producers, spaces, or emitters, or toggling live control). Before writing "
+    "calibration changes, consider calling hvac_fusion__export_config_backup "
+    "so the user can restore if needed."
 )
 
 
@@ -221,6 +225,34 @@ class DeleteCustomProfileTool(Tool):
         manager = get_manager(hass)
         result = await async_delete_custom_profile(hass, manager, args["profile_id"])
         return ToolResult(data=result, error="error" in result)
+
+
+class GetUiStructureTool(Tool):
+    """LLM tool returning the live Options Flow UI menu & field tree from strings.json."""
+
+    name = "hvac_fusion__get_ui_structure"
+    title = "Get HVAC Fusion Options Flow UI structure"
+    description = (
+        "Return a structured JSON map of the installed HVAC Fusion Options Flow UI "
+        "(entry path, menus, sub-menus, sections, verbatim field labels, deletion "
+        "mechanics, Save & Exit commit requirement, and quick click-paths for "
+        "GUI-only tasks). Call this before walking the homeowner through adding or "
+        "removing producers, spaces, emitters, or changing GUI-only settings."
+    )
+    annotations = ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema({})
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Return live Options Flow UI navigation tree."""
+        self.parameters(tool_input.tool_args)
+        structure = await async_get_ui_structure(hass)
+        return ToolResult(data=structure)
 
 
 class GetDiagnosticSnapshotTool(Tool):
@@ -433,10 +465,12 @@ class UpdateCalibrationTool(Tool):
             probatio.Required(
                 "updates",
                 description=(
-                    "Object containing any subset of 'outdoor_temperature_fallback_entities', "
+                    "Object containing any subset of 'outdoor_temperature_entity', "
+                    "'outdoor_temperature_fallback_entities', "
                     "'producers' ({producer_id: {profile?, reset_mode?, demand_ramp_*?, primary_flow_gpm?}}), "
                     "and 'spaces' ({space_id: {envelope_score?, thermal_mass?, load_factor?, "
-                    "temp_sensors?, occupancy_sensors?, emitters?: {'0': {offset?, design_gpm?, hydronic_elements?}}}})."
+                    "temp_sensor?, temp_sensors?, occupancy_sensors?, emitters?: {'0': {offset?, design_gpm?, hydronic_elements?}}}}). "
+                    "Pass {} to record a commissioning/verification note without changing parameters."
                 ),
             ): dict,
             probatio.Required(
@@ -552,6 +586,7 @@ def async_get_tools(
     return LLMTools(
         tools=[
             GetAdvisorGuideTool(),
+            GetUiStructureTool(),
             SaveCustomProfileTool(),
             DeleteCustomProfileTool(),
             GetDiagnosticSnapshotTool(),

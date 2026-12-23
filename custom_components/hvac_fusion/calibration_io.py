@@ -60,6 +60,7 @@ from .const import (
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
     CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
     CONF_PRIMARY_FLOW_GPM,
+    CONF_PRIORITY,
     CONF_PRODUCER,
     CONF_PRODUCERS,
     CONF_PROFILE,
@@ -146,13 +147,19 @@ _HYDRONIC_ELEMENT_FLOAT_SPECS: tuple[tuple[str, float, float, int], ...] = (
 )
 
 _ALLOWED_TOP_LEVEL_UPDATE_KEYS = frozenset(
-    {CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES, CONF_PRODUCERS, CONF_SPACES}
+    {
+        CONF_OUTDOOR_TEMPERATURE_ENTITY,
+        CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
+        CONF_PRODUCERS,
+        CONF_SPACES,
+    }
 )
 _ALLOWED_PRODUCER_UPDATE_KEYS = frozenset({CONF_PROFILE, *_BOILER_ONLY_KEYS})
 _SPACE_SCALAR_AND_SENSOR_KEYS = (
     CONF_ENVELOPE_SCORE,
     CONF_THERMAL_MASS,
     CONF_LOAD_FACTOR,
+    CONF_TEMP_SENSOR,
     CONF_TEMP_SENSORS,
     CONF_OCCUPANCY_SENSORS,
 )
@@ -256,21 +263,6 @@ def _parse_bounded_float(
     if not (lo <= parsed <= hi):
         raise ValueError(f"'{field}' ({parsed}) must be within [{lo}, {hi}].")
     return parsed
-
-
-def _parse_bounded_int(
-    val: Any, *, field: str, lo: int, hi: int, allow_none: bool = False
-) -> int | None:
-    """Validate a non-boolean integer value within [lo, hi]."""
-    if val is None:
-        if allow_none:
-            return None
-        raise ValueError(f"'{field}' cannot be null.")
-    if isinstance(val, bool) or not isinstance(val, int):
-        raise ValueError(f"'{field}' must be an integer.")
-    if not (lo <= val <= hi):
-        raise ValueError(f"'{field}' ({val}) must be within [{lo}, {hi}].")
-    return val
 
 
 def _apply_bounded_float_field(
@@ -573,6 +565,35 @@ def _validate_calibration_notes_list(raw_notes: Any) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------
 
 
+def _apply_outdoor_primary(
+    hass: HomeAssistant,
+    manager: Any | None,
+    target_opts: dict[str, Any],
+    raw_primary: Any,
+    *,
+    fallback_default: Any,
+    allow_none_skip: bool,
+    field_prefix: str,
+    record: _RecordFn,
+) -> Any:
+    """Validate and apply primary outdoor_temperature_entity onto `target_opts`."""
+    current = target_opts.get(CONF_OUTDOOR_TEMPERATURE_ENTITY) or fallback_default
+    if raw_primary is None:
+        if allow_none_skip:
+            return current
+        raise ValueError(f"{field_prefix} must be a valid sensor or weather entity_id.")
+    eid = _validate_entity_id(
+        hass,
+        raw_primary,
+        field=field_prefix,
+        manager=manager,
+        allowed_domains=_OUTDOOR_FALLBACK_DOMAINS,
+    )
+    target_opts[CONF_OUTDOOR_TEMPERATURE_ENTITY] = eid
+    record(CONF_OUTDOOR_TEMPERATURE_ENTITY, current, eid)
+    return eid
+
+
 def _apply_outdoor_fallbacks(
     hass: HomeAssistant,
     manager: Any | None,
@@ -723,19 +744,19 @@ def _apply_space_patch(
         )
 
     if CONF_THERMAL_MASS in patch:
-        before_tm = s_conf.get(CONF_THERMAL_MASS)
-        after_tm = _parse_bounded_int(
+        _apply_bounded_float_field(
+            s_conf,
+            CONF_THERMAL_MASS,
             patch[CONF_THERMAL_MASS],
             field=f"{field_prefix}.{CONF_THERMAL_MASS}",
-            lo=1,
-            hi=5,
+            path=f"spaces.{s_id}.{CONF_THERMAL_MASS}",
+            lo=1.0,
+            hi=5.0,
+            digits=2,
             allow_none=allow_none_core,
+            record=record,
+            int_if_whole=True,
         )
-        if after_tm is None:
-            s_conf.pop(CONF_THERMAL_MASS, None)
-        else:
-            s_conf[CONF_THERMAL_MASS] = after_tm
-        record(f"spaces.{s_id}.{CONF_THERMAL_MASS}", before_tm, after_tm)
 
     if CONF_LOAD_FACTOR in patch:
         _apply_bounded_float_field(
@@ -750,6 +771,25 @@ def _apply_space_patch(
             allow_none=True,
             record=record,
         )
+
+    if CONF_TEMP_SENSOR in patch:
+        raw_primary = patch[CONF_TEMP_SENSOR]
+        if raw_primary is None:
+            if not allow_none_core:
+                raise ValueError(
+                    f"{field_prefix}.{CONF_TEMP_SENSOR} must be a valid sensor or climate entity_id."
+                )
+        else:
+            before_primary = s_conf.get(CONF_TEMP_SENSOR)
+            after_primary = _validate_entity_id(
+                hass,
+                raw_primary,
+                field=f"{field_prefix}.{CONF_TEMP_SENSOR}",
+                manager=manager,
+                allowed_domains=_TEMP_SENSOR_DOMAINS,
+            )
+            s_conf[CONF_TEMP_SENSOR] = after_primary
+            record(f"spaces.{s_id}.{CONF_TEMP_SENSOR}", before_primary, after_primary)
 
     sensor_pool_specs = (
         (
@@ -883,11 +923,15 @@ async def _async_apply_updated_options(
     entry: ConfigEntry,
     manager: Any | None,
     new_options: dict[str, Any],
+    *,
+    reload: bool = True,
 ) -> None:
     """Persist new options on the ConfigEntry and reload/refresh runtime state."""
     hass.config_entries.async_update_entry(entry, options=new_options)
-    if getattr(entry, "state", None) == ConfigEntryState.LOADED and hasattr(
-        hass.config_entries, "async_reload"
+    if (
+        reload
+        and getattr(entry, "state", None) == ConfigEntryState.LOADED
+        and hasattr(hass.config_entries, "async_reload")
     ):
         try:
             await hass.config_entries.async_reload(entry.entry_id)
@@ -896,6 +940,11 @@ async def _async_apply_updated_options(
             _LOGGER.debug("Config entry reload fell back to in-place refresh: %s", err)
 
     if manager is not None:
+        if not reload:
+            manager.conf[CONF_CALIBRATION_NOTES] = list(
+                new_options.get(CONF_CALIBRATION_NOTES) or []
+            )
+            return
         merged = dict(entry.data)
         merged.update(new_options)
         manager.conf = merged
@@ -992,6 +1041,8 @@ async def async_build_diagnostic_snapshot(
             "has_outdoor_reset": p_conf.get(CONF_HAS_OUTDOOR_RESET),
         }
         p_topo = topo.get_producer(p_id) if topo is not None else None
+        if p_topo is not None and hasattr(p_topo, "rated_afue"):
+            p_info["resolved_afue"] = p_topo.rated_afue
         if isinstance(p_topo, ModulatingBoilerProducer):
             p_info["resolved_boiler"] = {
                 "reset_mode": (
@@ -1040,6 +1091,7 @@ async def async_build_diagnostic_snapshot(
             "envelope_score": s_conf.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE),
             "thermal_mass": s_conf.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS),
             "load_factor": s_conf.get(CONF_LOAD_FACTOR, 1.0),
+            "priority": s_conf.get(CONF_PRIORITY, 5),
             "shared_boiler_role": s_conf.get(CONF_SHARED_BOILER_ROLE),
             "temp_sensor": s_conf.get(CONF_TEMP_SENSOR),
             "temp_sensors": s_conf.get(CONF_TEMP_SENSORS, []),
@@ -1147,8 +1199,10 @@ async def async_update_calibration(
     note: str,
 ) -> dict[str, Any]:
     """Validate and apply bounded calibration updates with rolling calibration_notes."""
-    if not isinstance(updates, dict) or not updates:
-        return {"error": "'updates' must be a non-empty object."}
+    if not isinstance(updates, dict):
+        return {
+            "error": "'updates' must be a JSON object (may be {} to record a verification note only)."
+        }
     clean_note = str(note or "").strip()[:400]
     if not clean_note:
         return {
@@ -1173,10 +1227,39 @@ async def async_update_calibration(
             changes.append({"path": path, "before": before, "after": after})
 
     try:
+        primary_out = new_options.get(
+            CONF_OUTDOOR_TEMPERATURE_ENTITY
+        ) or entry.data.get(CONF_OUTDOOR_TEMPERATURE_ENTITY)
+        if CONF_OUTDOOR_TEMPERATURE_ENTITY in updates:
+            primary_out = _apply_outdoor_primary(
+                hass,
+                manager,
+                new_options,
+                updates[CONF_OUTDOOR_TEMPERATURE_ENTITY],
+                fallback_default=primary_out,
+                allow_none_skip=False,
+                field_prefix=CONF_OUTDOOR_TEMPERATURE_ENTITY,
+                record=_record,
+            )
+            if (
+                CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES not in updates
+                and primary_out
+                in (new_options.get(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES) or [])
+            ):
+                _apply_outdoor_fallbacks(
+                    hass,
+                    manager,
+                    new_options,
+                    list(
+                        new_options.get(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES)
+                        or []
+                    ),
+                    primary_out=primary_out,
+                    field_prefix=CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
+                    record=_record,
+                )
+
         if CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES in updates:
-            primary_out = new_options.get(
-                CONF_OUTDOOR_TEMPERATURE_ENTITY
-            ) or entry.data.get(CONF_OUTDOOR_TEMPERATURE_ENTITY)
             _apply_outdoor_fallbacks(
                 hass,
                 manager,
@@ -1315,7 +1398,9 @@ async def async_update_calibration(
     )
     new_options[CONF_CALIBRATION_NOTES] = notes[-MAX_CALIBRATION_NOTES:]
 
-    await _async_apply_updated_options(hass, entry, manager, new_options)
+    await _async_apply_updated_options(
+        hass, entry, manager, new_options, reload=bool(changes)
+    )
     return {"updated": True, "changes": changes, "note_recorded": notes[-1]}
 
 
@@ -1377,8 +1462,15 @@ async def async_restore_config_backup(
             changed_paths.append(path)
 
     try:
-        primary_out = restored.get(CONF_OUTDOOR_TEMPERATURE_ENTITY) or entry.data.get(
-            CONF_OUTDOOR_TEMPERATURE_ENTITY
+        primary_out = _apply_outdoor_primary(
+            hass,
+            manager,
+            restored,
+            backup_opts.get(CONF_OUTDOOR_TEMPERATURE_ENTITY),
+            fallback_default=entry.data.get(CONF_OUTDOOR_TEMPERATURE_ENTITY),
+            allow_none_skip=True,
+            field_prefix=f"backup.{CONF_OUTDOOR_TEMPERATURE_ENTITY}",
+            record=_record,
         )
         _apply_outdoor_fallbacks(
             hass,

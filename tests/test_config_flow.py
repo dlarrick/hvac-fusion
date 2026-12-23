@@ -33,7 +33,6 @@ from custom_components.hvac_fusion.const import (
     CONF_PROPANE_COST_PER_GAL,
     CONF_PROPANE_RATE_SENSOR,
     CONF_SHARED_BOILER_ROLE,
-    CONF_SOLAR_EXPORT_ENTITY,
     CONF_SPACES,
     CONF_TARIFFS,
     CONF_TEMP_SENSOR,
@@ -68,7 +67,6 @@ async def test_flow_user_creates_entry(hass: HomeAssistant) -> None:
             data={
                 "name": "My HVAC Coordinator",
                 CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temperature",
-                CONF_SOLAR_EXPORT_ENTITY: "sensor.solar_export_power",
                 CONF_CONTROL_ENABLED: False,
             },
         )
@@ -79,7 +77,6 @@ async def test_flow_user_creates_entry(hass: HomeAssistant) -> None:
             result["data"][CONF_OUTDOOR_TEMPERATURE_ENTITY]
             == "sensor.outdoor_temperature"
         )
-        assert result["data"][CONF_SOLAR_EXPORT_ENTITY] == "sensor.solar_export_power"
         assert result["data"][CONF_CONTROL_ENABLED] is False
         assert result["data"][CONF_TARIFFS] == {}
         assert result["data"][CONF_PRODUCERS] == {}
@@ -166,7 +163,6 @@ async def test_options_flow_global_settings(hass: HomeAssistant) -> None:
         result["flow_id"],
         {
             CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.weather_outdoor_temp",
-            CONF_SOLAR_EXPORT_ENTITY: "sensor.solar_export_power",
         },
     )
     # Submission returns to main menu
@@ -181,7 +177,6 @@ async def test_options_flow_global_settings(hass: HomeAssistant) -> None:
     assert result["type"] is data_entry_flow.FlowResultType.CREATE_ENTRY
     saved = result["data"]
     assert saved[CONF_OUTDOOR_TEMPERATURE_ENTITY] == "sensor.weather_outdoor_temp"
-    assert saved[CONF_SOLAR_EXPORT_ENTITY] == "sensor.solar_export_power"
 
 
 @pytest.mark.asyncio

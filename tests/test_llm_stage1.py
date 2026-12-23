@@ -316,7 +316,9 @@ async def test_advisor_store_hosted_etag_sha_version_filter_and_bundled_fallback
     ):
         listed = await async_list_advisor_guides(hass)
         guide_ids = [g["id"] for g in listed["guides"]]
-        assert guide_ids == ["equipment_profile_builder"]
+        assert "equipment_profile_builder" in guide_ids
+        assert "future_skill" not in guide_ids
+        assert "butler_only_skill" not in guide_ids
         assert listed["index_source"] == AdvisorGuideSource.REMOTE.value
 
         # Fetch hosted guide -> REMOTE
@@ -366,7 +368,7 @@ async def test_advisor_store_hosted_etag_sha_version_filter_and_bundled_fallback
     ):
         offline_idx = await async_get_advisor_guide(hass, "index")
         assert offline_idx["index_source"] == AdvisorGuideSource.BUNDLED.value
-        assert [g["id"] for g in offline_idx["guides"]] == ["equipment_profile_builder"]
+        assert "equipment_profile_builder" in [g["id"] for g in offline_idx["guides"]]
         bad_topic = await async_get_advisor_guide(hass, "../secret")
         assert "error" in bad_topic
 

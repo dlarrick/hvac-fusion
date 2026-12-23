@@ -67,7 +67,6 @@ from .const import (
     CONF_PROPANE_RATE_SENSOR,
     CONF_RESET_MODE,
     CONF_SHARED_BOILER_ROLE,
-    CONF_SOLAR_EXPORT_ENTITY,
     CONF_SPACES,
     CONF_TARIFFS,
     CONF_TEMP_SENSOR,
@@ -172,14 +171,6 @@ _OCCUPANCY_ENTITY_FILTERS: list[selector.EntityFilterSelectorConfig] = [
     selector.EntityFilterSelectorConfig(
         domain=[Platform.LIGHT, Platform.SWITCH, Platform.MEDIA_PLAYER]
     ),
-]
-
-THERMAL_MASS_OPTIONS: list[selector.SelectOptionDict] = [
-    {"value": "1", "label": "1 — Lightweight & fast-changing (drywall/carpet)"},
-    {"value": "2", "label": "2 — Low"},
-    {"value": "3", "label": "3 — Average (wood/plaster)"},
-    {"value": "4", "label": "4 — High"},
-    {"value": "5", "label": "5 — Heavy (masonry/concrete slab)"},
 ]
 
 _PROD_TYPE_OPTIONS: list[selector.SelectOptionDict] = [
@@ -439,9 +430,9 @@ def get_available_producer_profiles(
     return _filter_profiles(_PROFILES_CACHE, category)
 
 
-def _normalize_envelope_score(raw: Any) -> int | float:
-    """Parse envelope score to a clean int (when whole) or 2-decimal float in [1.0, 10.0]."""
-    val = max(1.0, min(10.0, round(float(raw), 2)))
+def _normalize_bounded_score(raw: Any, lo: float, hi: float) -> int | float:
+    """Parse a score to a clean int (when whole) or 2-decimal float in [lo, hi]."""
+    val = max(lo, min(hi, round(float(raw), 2)))
     return int(val) if val.is_integer() else val
 
 
@@ -645,10 +636,6 @@ class HvacFusionConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_PRODUCERS: {},
                 CONF_SPACES: [],
             }
-            if user_input.get(CONF_SOLAR_EXPORT_ENTITY):
-                entry_data[CONF_SOLAR_EXPORT_ENTITY] = user_input[
-                    CONF_SOLAR_EXPORT_ENTITY
-                ]
             return self.async_create_entry(title=title, data=entry_data)
 
         schema = vol.Schema(
@@ -659,9 +646,6 @@ class HvacFusionConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         filter=_OUTDOOR_TEMP_ENTITY_FILTERS,
                         exclude_entities=_get_own_entity_ids(self.hass),
                     )
-                ),
-                vol.Optional(CONF_SOLAR_EXPORT_ENTITY): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
                 ),
                 vol.Optional(CONF_CONTROL_ENABLED, default=False): _bool(),
             }
@@ -759,12 +743,6 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 )
             else:
                 self._options.pop(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES, None)
-            if env_sec.get(CONF_SOLAR_EXPORT_ENTITY):
-                self._options[CONF_SOLAR_EXPORT_ENTITY] = env_sec[
-                    CONF_SOLAR_EXPORT_ENTITY
-                ]
-            else:
-                self._options.pop(CONF_SOLAR_EXPORT_ENTITY, None)
             return await self.async_step_init()
 
         own_entities = _get_own_entity_ids(self.hass)
@@ -793,14 +771,6 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                         multiple=True,
                         reorder=True,
                     )
-                ),
-                vol.Optional(
-                    CONF_SOLAR_EXPORT_ENTITY,
-                    description={
-                        "suggested_value": self._options.get(CONF_SOLAR_EXPORT_ENTITY)
-                    },
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
                 ),
             }
         )
@@ -1276,8 +1246,8 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 if eid != sp.get(CONF_TEMP_SENSOR)
             ]
             occ_default = _extract_sensor_entity_ids(sp.get(CONF_OCCUPANCY_SENSORS))
-            env_default = _normalize_envelope_score(
-                sp.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE)
+            env_default = _normalize_bounded_score(
+                sp.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE), 1.0, 10.0
             )
             win_key: Any = vol.Optional(
                 CONF_WINDOW_SENSOR,
@@ -1307,8 +1277,10 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 ),
                 vol.Optional(
                     CONF_THERMAL_MASS,
-                    default=str(sp.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS)),
-                ): _dropdown(THERMAL_MASS_OPTIONS),
+                    default=_normalize_bounded_score(
+                        sp.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS), 1.0, 5.0
+                    ),
+                ): _num_box(1.0, 5.0),
                 vol.Optional(CONF_PRIORITY, default=sp.get(CONF_PRIORITY, 5)): _num_box(
                     1, 10, 1
                 ),
@@ -1462,11 +1434,15 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                         CONF_CEILING_HEIGHT: float(
                             user_input.get(CONF_CEILING_HEIGHT, 8.0)
                         ),
-                        CONF_ENVELOPE_SCORE: _normalize_envelope_score(
-                            user_input.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE)
+                        CONF_ENVELOPE_SCORE: _normalize_bounded_score(
+                            user_input.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE),
+                            1.0,
+                            10.0,
                         ),
-                        CONF_THERMAL_MASS: int(
-                            user_input.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS)
+                        CONF_THERMAL_MASS: _normalize_bounded_score(
+                            user_input.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS),
+                            1.0,
+                            5.0,
                         ),
                         CONF_PRIORITY: int(user_input.get(CONF_PRIORITY, 5)),
                         CONF_SHARED_BOILER_ROLE: user_input.get(
@@ -1602,11 +1578,13 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
 
             space[CONF_FLOOR_AREA] = float(user_input.get(CONF_FLOOR_AREA, 300.0))
             space[CONF_CEILING_HEIGHT] = float(user_input.get(CONF_CEILING_HEIGHT, 8.0))
-            space[CONF_ENVELOPE_SCORE] = _normalize_envelope_score(
+            space[CONF_ENVELOPE_SCORE] = _normalize_bounded_score(
                 user_input.get(
                     CONF_ENVELOPE_SCORE,
                     space.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE),
-                )
+                ),
+                1.0,
+                10.0,
             )
             adv_space = user_input.get("advanced_section")
             if isinstance(adv_space, dict) and adv_space:
@@ -1618,8 +1596,13 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                         space[CONF_LOAD_FACTOR] = round(float(lf_val), 3)
                     else:
                         space.pop(CONF_LOAD_FACTOR, None)
-            space[CONF_THERMAL_MASS] = int(
-                user_input.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS)
+            space[CONF_THERMAL_MASS] = _normalize_bounded_score(
+                user_input.get(
+                    CONF_THERMAL_MASS,
+                    space.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS),
+                ),
+                1.0,
+                5.0,
             )
             space[CONF_PRIORITY] = int(user_input.get(CONF_PRIORITY, 5))
             space[CONF_SHARED_BOILER_ROLE] = user_input.get(
