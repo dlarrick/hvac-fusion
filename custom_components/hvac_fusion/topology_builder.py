@@ -7,6 +7,7 @@ a future shared pure-Python library.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -76,21 +77,27 @@ _KEY_ENTITY_ID = "entity_id"
 
 
 def safe_float(val: Any, default: float | None, field_name: str) -> float | None:
-    """Safely parse a numeric config value, logging a warning on invalid input."""
+    """Safely parse a finite numeric config value, logging a warning on invalid input."""
     if val is None or val == "":
         return default
-    if isinstance(val, bool):
+    if isinstance(val, bool) or not isinstance(val, (int, float, str)):
         _LOGGER.warning(
-            "Invalid boolean value %r for %s; using %r", val, field_name, default
+            "Invalid non-numeric value %r for %s; using %r", val, field_name, default
         )
         return default
     try:
-        return float(val)
-    except (ValueError, TypeError):
+        parsed = float(val)
+    except (ValueError, TypeError, OverflowError):
         _LOGGER.warning(
             "Invalid numeric value %r for %s; using %r", val, field_name, default
         )
         return default
+    if not math.isfinite(parsed):
+        _LOGGER.warning(
+            "Non-finite numeric value %r for %s; using %r", val, field_name, default
+        )
+        return default
+    return parsed
 
 
 @dataclass(slots=True)
@@ -119,6 +126,8 @@ def configure_modulating_boiler(
         else DEFAULT_BOILER_PRIMARY_FLOW_GPM
     )
 
+    has_odr = bool(p_conf.get(CONF_HAS_OUTDOOR_RESET, False))
+    fallback_mode = BoilerResetMode.OUTDOOR_RESET if has_odr else BoilerResetMode.FIXED
     if p_conf.get(CONF_RESET_MODE) is not None:
         raw_mode = str(p_conf[CONF_RESET_MODE]).lower()
         try:
@@ -128,17 +137,13 @@ def configure_modulating_boiler(
                 "Invalid reset_mode %r for boiler %s; falling back to %s",
                 raw_mode,
                 prod.id,
-                BoilerResetMode.DEMAND_RAMP.value,
+                fallback_mode.value,
             )
-            prod.reset_mode = BoilerResetMode.DEMAND_RAMP
+            prod.reset_mode = fallback_mode
         prod.has_outdoor_reset = prod.reset_mode == BoilerResetMode.OUTDOOR_RESET
-    elif bool(p_conf.get(CONF_HAS_OUTDOOR_RESET, False)):
-        prod.has_outdoor_reset = True
-        prod.reset_mode = BoilerResetMode.OUTDOOR_RESET
     else:
-        # Experimental prototype default (Alta 150 demand-based continuous ramp)
-        prod.has_outdoor_reset = False
-        prod.reset_mode = BoilerResetMode.DEMAND_RAMP
+        prod.has_outdoor_reset = has_odr
+        prod.reset_mode = fallback_mode
 
     base_temp = safe_float(
         p_conf.get(CONF_DEMAND_RAMP_BASE_TEMP_F),
@@ -174,8 +179,9 @@ def resolve_hydronic_elements_and_gpm(
 ) -> tuple[tuple[HydronicElement, ...], float | None]:
     """Resolve passive hydronic sub-elements and zone design flow rate.
 
-    Uses explicit `hydronic_elements` if configured, otherwise supplies experimental
-    Victorian prototype defaults for fin-tube zones (see Generalization Roadmap).
+    Uses explicit `hydronic_elements` and `design_gpm` when configured; otherwise
+    returns empty `elements=()` and `None` so `hvac_crossover.HydronicEmitter`
+    uses its generic defaults.
 
     For shared zones, radiation belongs to the physical zone loop (owned by PRIMARY),
     so SECONDARY spaces receive empty `elements=()` to avoid duplicating loop radiation.
@@ -192,6 +198,9 @@ def resolve_hydronic_elements_and_gpm(
             zone_id,
         )
         explicit_gpm = None
+
+    if shared_role == SharedBoilerRole.SECONDARY:
+        return (), explicit_gpm
 
     raw_elements = e_conf.get(CONF_HYDRONIC_ELEMENTS)
     if isinstance(raw_elements, list) and raw_elements:
@@ -247,43 +256,7 @@ def resolve_hydronic_elements_and_gpm(
             )
         return tuple(parsed), explicit_gpm
 
-    if (
-        emitter_type_enum != EmitterType.FIN_TUBE_BASEBOARD
-        or shared_role == SharedBoilerRole.SECONDARY
-    ):
-        return (), explicit_gpm
-
-    # Experimental prototype defaults tuned to the Victorian home:
-    # - z1 (1st floor): ~31 ft fin-tube + Beacon Morris K120 & K84 (low fan 0.85, 110°F aquastat), UPS15-58FC III (~4.2 GPM)
-    # - z2 (2nd floor): ~46 ft fin-tube, UPS15-58FC II (~3.3 GPM)
-    # - other zones (e.g. z3 Loft): ~46 ft fin-tube, UPS15-58FC III (~4.0 GPM)
-    if zone_id == "z1":
-        return (
-            HydronicElement(
-                emitter_type=EmitterType.FIN_TUBE_BASEBOARD, length_ft=31.0
-            ),
-            HydronicElement(
-                emitter_type=EmitterType.KICKSPACE,
-                rated_btu_at_180f=12045.0,
-                fan_speed_factor=0.85,
-                aquastat_cutin_f=110.0,
-            ),
-            HydronicElement(
-                emitter_type=EmitterType.KICKSPACE,
-                rated_btu_at_180f=8840.0,
-                fan_speed_factor=0.85,
-                aquastat_cutin_f=110.0,
-            ),
-        ), (explicit_gpm if explicit_gpm is not None else 4.2)
-    if zone_id == "z2":
-        return (
-            HydronicElement(
-                emitter_type=EmitterType.FIN_TUBE_BASEBOARD, length_ft=46.0
-            ),
-        ), (explicit_gpm if explicit_gpm is not None else 3.3)
-    return (
-        HydronicElement(emitter_type=EmitterType.FIN_TUBE_BASEBOARD, length_ft=46.0),
-    ), (explicit_gpm if explicit_gpm is not None else 4.0)
+    return (), explicit_gpm
 
 
 def build_topology(
@@ -452,7 +425,7 @@ def build_topology(
 
         raw_env = s_conf.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE)
         raw_mass = s_conf.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS)
-        default_load_factor = 1.35 if "first_floor" in s_id.lower() else 1.0
+        default_load_factor = 1.0
         parsed_lf = safe_float(
             s_conf.get(CONF_LOAD_FACTOR),
             default_load_factor,

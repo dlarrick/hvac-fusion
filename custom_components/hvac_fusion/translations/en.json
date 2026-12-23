@@ -164,6 +164,24 @@
       "producer_edit": {
         "title": "Edit Producer: {producer_name}",
         "description": "Update equipment specifications. Note: Energy and fuel tariffs ($/kWh, $/therm, $/gal) are configured separately under Policies & Tariffs.",
+        "sections": {
+          "advanced_section": {
+            "name": "Advanced / Calibrated Parameters",
+            "description": "Boiler supply-temperature reset curves and primary-loop hydraulics. Most users should leave defaults or calibrate with an AI advisor via Home Assistant MCP.",
+            "data": {
+              "reset_mode": "Boiler Supply Reset Mode",
+              "demand_ramp_base_temp_f": "Demand-Ramp Starting Supply Temp (°F)",
+              "demand_ramp_rate_f_per_min": "Demand-Ramp Rate (°F/min)",
+              "demand_ramp_max_temp_f": "Demand-Ramp Maximum Supply Temp (°F)",
+              "primary_flow_gpm": "Primary Loop Flow Rate (GPM)",
+              "reset_advanced_defaults": "Reset advanced boiler parameters to defaults"
+            },
+            "data_description": {
+              "reset_mode": "Overrides the Outdoor Reset toggle when set explicitly (Fixed, Outdoor Reset, or Demand-Based Ramp).",
+              "primary_flow_gpm": "Boiler primary circulator flow rate used to estimate return water temperature and condensing efficiency."
+            }
+          }
+        },
         "data": {
           "name": "Display Name",
           "type": "Producer Type",
@@ -230,7 +248,7 @@
           "id": "Unique identifier for this space. Leave blank to auto-generate from the space name.",
           "temp_sensors": "Additional room or emitter temperature sensors in this space. Co-located sensors sharing a Home Assistant Area fuse into one room vote; off mini-splits are automatically down-weighted.",
           "occupancy_sensors": "Optional room occupancy/presence sensors (e.g. Ecobee SmartSensors, mmWave/PIR) used to weight occupied rooms higher and let proven-empty rooms float.",
-          "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House).",
+          "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House). Decimal values (e.g. 4.25) are supported.",
           "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab).",
           "priority": "Higher number wins when spaces sharing an outdoor mini-split unit request conflicting modes (heating vs. cooling).",
           "shared_boiler_role": "Select 'Independent' if this space has its own dedicated zone valve/thermostat. If multiple spaces share a single hydronic heating loop, set the space with the controlling wall thermostat to 'Primary', and spaces without thermostats to 'Secondary' (they receive passive heat when primary calls).",
@@ -251,6 +269,19 @@
       "space_edit": {
         "title": "Edit Space: {space_name}",
         "description": "Update settings for this space.",
+        "sections": {
+          "advanced_section": {
+            "name": "Advanced / Calibrated Parameters",
+            "description": "Fine-tuned heat-loss calibration values. Most users should leave defaults or calibrate from historical Home Assistant telemetry using an AI advisor via MCP.",
+            "data": {
+              "load_factor": "Heat-Loss Load Factor Multiplier (default 1.0)",
+              "reset_advanced_defaults": "Reset advanced space calibration to defaults"
+            },
+            "data_description": {
+              "load_factor": "Multiplier scaling gross heat loss and coupled thermal mass (e.g. >1.0 for open stairwells/stack effect, <1.0 for sheltered interior zones)."
+            }
+          }
+        },
         "data": {
           "name": "Space Name",
           "temp_sensor": "Primary Room Temperature Sensor",
@@ -269,7 +300,7 @@
         "data_description": {
           "temp_sensors": "Additional room or emitter temperature sensors in this space. Co-located sensors sharing a Home Assistant Area fuse into one room vote; off mini-splits are automatically down-weighted.",
           "occupancy_sensors": "Optional room occupancy/presence sensors (e.g. Ecobee SmartSensors, mmWave/PIR) used to weight occupied rooms higher and let proven-empty rooms float.",
-          "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House).",
+          "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House). Decimal values (e.g. 4.25) are supported.",
           "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab).",
           "priority": "Higher number wins when spaces sharing an outdoor mini-split unit request conflicting modes (heating vs. cooling).",
           "shared_boiler_role": "Select 'Independent' if this space has its own dedicated zone valve/thermostat. If multiple spaces share a single hydronic heating loop, set the space with the controlling wall thermostat to 'Primary', and spaces without thermostats to 'Secondary' (they receive passive heat when primary calls).",
@@ -368,6 +399,19 @@
       "emitter_edit": {
         "title": "Edit Emitter",
         "description": "Update emitter settings.",
+        "sections": {
+          "advanced_section": {
+            "name": "Advanced / Calibrated Parameters",
+            "description": "Hydronic loop flow rate and radiation calibration. Detailed multi-element baseboard/kickspace radiation lists can be configured via an AI advisor over MCP and are preserved automatically here.",
+            "data": {
+              "design_gpm": "Zone Design Flow Rate (GPM)",
+              "reset_advanced_defaults": "Reset advanced hydronic parameters & elements to defaults"
+            },
+            "data_description": {
+              "design_gpm": "Hydronic zone circulator flow rate (GPM) used for supply/return delta-T and condensing modeling."
+            }
+          }
+        },
         "data": {
           "type": "Emitter Type",
           "producer": "Bound Producer",
@@ -402,7 +446,8 @@
       "producer_id_exists": "A producer with this ID already exists",
       "space_id_exists": "A space with this ID already exists",
       "preset_exists": "A preset with this name already exists for this space",
-      "no_producers": "Please add at least one producer first before configuring emitters"
+      "no_producers": "Please add at least one producer first before configuring emitters",
+      "invalid_ramp_range": "Demand-ramp starting supply temperature cannot exceed maximum supply temperature"
     }
   },
   "entity": {

@@ -35,25 +35,28 @@ hvac-fusion/
 │       │   └── equipment_profile_builder.md
 │       ├── advisor_store.py          # Hosted + bundled Advisor guide loader (ETag + SHA-256)
 │       ├── __init__.py               # HvacFusionManager: thin HA coordinator & lifecycle orchestration
+│       ├── calibration_io.py         # Diagnostic snapshot, bounded calibration updates & version-gated backups
 │       ├── climate.py                # HvacFusionSpaceClimate: virtual space climate entities (Tier 2/3)
-│       ├── config_flow.py            # UI Setup & Options Flow (4-menu configuration hub)
+│       ├── config_flow.py            # UI Setup & Options Flow (4-menu hub + collapsed Advanced calibration)
 │       ├── const.py                  # Pure-Python domain constants, enums, configuration keys, and defaults
-│       ├── cost_tracker.py           # Pure-Python capacity estimation, cost/savings ledger & accumulator
-│       ├── diagnostics.py            # Standard HA Diagnostics download (outdoor provenance, synthesis breakdown)
-│       ├── dispatcher.py             # HA actuation adapter: hydronic zones, mini-split cycling & overshoot standby
+│       ├── cost_tracker.py           # Pure-Python capacity estimation, modeled recovery rates & cost ledger
+│       ├── diagnostics.py            # Standard HA Diagnostics download (provenance, synthesis, recovery rates)
+│       ├── dispatcher.py             # HA actuation adapter: hydronic zones, mini-split cycling & compensation
 │       ├── frontend_loader.py        # Uncached, version-fingerprinted Lovelace resource auto-loader
+│       ├── history_io.py             # Scoped Recorder state-transition history reader for MCP advisor
 │       ├── icons.json                # Custom icon mapping definitions
-│       ├── llm.py                    # Native HA LLM / MCP tools (LLM_API_HOME_ASSISTANT)
+│       ├── llm.py                    # Native HA LLM / MCP tools (10 admin tools on LLM_API_HOME_ASSISTANT)
 │       ├── manifest.json             # Home Assistant integration manifest & dependency pins
-│       ├── profile_store.py          # Remote/custom producer profile catalog fetch, cache, save & resolver
+│       ├── profile_store.py          # Remote/custom producer profile catalog fetch, cache, save, delete & resolver
 │       ├── profile_validator.py      # Pure-Python v1 producer profile schema & physics validator
+│       ├── schedule_io.py            # Native 7-day schedule.* reader & guarded storage writer for MCP advisor
 │       ├── sensor.py                 # Diagnostic & advisory sensors (crossover temp, COP, producer states)
 │       ├── sensor_runtime.py         # HA adapter for outdoor failover/repairs & two-stage space temp synthesis
 │       ├── sensor_synthesis.py       # Pure-Python two-stage (Sensors -> Room -> Space) temp synthesis engine
 │       ├── services.py               # HA service registration (schedule lock, comfort boost, rapid recovery)
 │       ├── services.yaml             # Service call schemas
 │       ├── strings.json              # Source UI translation strings
-│       └── topology_builder.py       # Pure-Python config-to-SystemTopology builder & hydronic/boiler defaults
+│       └── topology_builder.py       # Pure-Python config-to-SystemTopology builder & generic hydronic/boiler defaults
 ├── docs/
 │   └── images/                       # Documentation screenshots and visual assets
 │       ├── hvac_fusion_status_card.png
@@ -91,6 +94,7 @@ hvac-fusion/
     ├── test_config_flow.py           # Form navigation, validation, CRUD for producers/spaces/tariffs
     ├── test_cycling.py               # Setpoint clamping detection & hysteresis cycling
     ├── test_llm_stage1.py            # Native LLM/MCP tools, Advisor guide ETag/SHA store & custom profile validation
+    ├── test_llm_stage2.py            # Stage 2 MCP tools (diagnostics, history, schedules, calibration, backup) & Advanced UI
     ├── test_manager.py               # Manager lifecycle, topology generation, tariff sensors
     ├── test_profile_store.py         # Remote profile index fetch, cache hydration & path resolution
     ├── test_rapid_recovery_and_hydronics.py # Rapid all-sources recovery, boiler call-duration ramp, topology defaults
@@ -111,11 +115,12 @@ hvac-fusion/
   * [`profile_validator.py`](custom_components/hvac_fusion/profile_validator.py): Pure-Python v1 producer profile schema & physics validator mirroring `hvac-profiles` CI rules.
   * [`topology_builder.py`](custom_components/hvac_fusion/topology_builder.py): Translates config dicts into `hvac-crossover`'s `SystemTopology` (producers, modulating boiler defaults, hydronic elements & GPM, and deterministic `{space_id}_{producer_id}_{idx}` emitter IDs) plus runtime lookup maps (`emitter_entity_map`, `emitter_types`, `emitter_zones`, `emitter_offsets`).
   * [`sensor_synthesis.py`](custom_components/hvac_fusion/sensor_synthesis.py): Two-stage (Sensors → Room → Space) temperature synthesis engine with asymmetric off-emitter confidence intervals and dual-scale occupancy weighting.
-  * [`cost_tracker.py`](custom_components/hvac_fusion/cost_tracker.py): Emitter BTU capacity estimation and hourly/cumulative cost & savings ledger (`CostTracker`) operating on plain-Python telemetry inputs.
-* **Home Assistant Runtime Adapters:**
+  * [`cost_tracker.py`](custom_components/hvac_fusion/cost_tracker.py): Emitter BTU capacity estimation, modeled per-space warm-up recovery rates (`estimate_space_recovery_rates`), and hourly/cumulative cost & savings ledger (`CostTracker`) operating on plain-Python telemetry inputs.
+* **Home Assistant Runtime Adapters & MCP Surface:**
   * [`sensor_runtime.py`](custom_components/hvac_fusion/sensor_runtime.py): `SpaceAndOutdoorSensorRuntime` — resolves HA entity/device/area registries, filters out own `hvac_fusion` entities to prevent recursive feedback, runs outdoor temperature failover with TTL cache and HA repair issues, tracks emitter airflow transitions, and invokes `sensor_synthesis.py`.
-  * [`dispatcher.py`](custom_components/hvac_fusion/dispatcher.py): Translates `DispatchPlan` directives into physical `climate.set_hvac_mode` / `climate.set_temperature` calls with closed-loop emitter sensor compensation (`T_emitter - T_comfort`, bounded by `max_comfort_boost_f`, quantized to `target_temp_step` with anti-chatter hysteresis, mini-split `off → on` unpurged-thermistor guard, and fail-safe revert to whole-space setpoint), shared boiler secondary space fallback, setpoint-limit hysteresis cycling, and mini-split heating overshoot standby (`base_temp + 2.0°F` off / `+ 1.0°F` re-arm, skipped during `RAPID_ALL_SOURCES`).
+  * [`dispatcher.py`](custom_components/hvac_fusion/dispatcher.py): Translates `DispatchPlan` directives into physical `climate.set_hvac_mode` / `climate.set_temperature` calls with closed-loop emitter sensor compensation (`T_emitter - T_comfort`, bounded by `max_comfort_boost_f`, quantized to `target_temp_step` with anti-chatter hysteresis, mini-split `off → on` unpurged-thermistor guard bypassed when explicitly configured with non-onboard `TempSensorKind`, and fail-safe revert to whole-space setpoint), shared boiler secondary space fallback, setpoint-limit hysteresis cycling, and mini-split heating overshoot standby (`base_temp + 2.0°F` off / `+ 1.0°F` re-arm, skipped during `RAPID_ALL_SOURCES`).
   * [`services.py`](custom_components/hvac_fusion/services.py): Registers integration services (`acquire_schedule_lock`, `release_schedule_lock`, `comfort_boost`, `clear_comfort_boost`, `register_space_preset`, `unregister_space_preset`, `rapid_recovery`).
+  * [`llm.py`](custom_components/hvac_fusion/llm.py), [`calibration_io.py`](custom_components/hvac_fusion/calibration_io.py), [`schedule_io.py`](custom_components/hvac_fusion/schedule_io.py), [`history_io.py`](custom_components/hvac_fusion/history_io.py), [`advisor_store.py`](custom_components/hvac_fusion/advisor_store.py): Exposes 10 admin-only tools on `LLM_API_HOME_ASSISTANT` (excluded from Assist) for Advisor guides, custom profile save/delete, diagnostic snapshot, scoped Recorder state-transition history, guarded 7-day native schedule read/write, bounded calibration updates with rolling `calibration_notes`, and version-gated config backup/restore.
 * **Evaluation Loop ([`__init__.py`](custom_components/hvac_fusion/__init__.py)):** Collects real-time state (window binary sensors, solar export, live electric/gas/propane/oil tariff sensors, schedule presets), invokes `DualFuelCoordinator.evaluate(snapshot)`, updates `CostTracker`, dispatches physical commands via `dispatcher.py`, and notifies virtual space climate and diagnostic sensor entities.
 
 ### B. Virtual Space Climate Entity ([`custom_components/hvac_fusion/climate.py`](custom_components/hvac_fusion/climate.py))

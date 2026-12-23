@@ -16,17 +16,33 @@ from homeassistant.helpers.llm import (
     ToolResult,
 )
 
+from . import get_manager
 from .advisor_store import async_get_advisor_guide
+from .calibration_io import (
+    async_build_diagnostic_snapshot,
+    async_export_config_backup,
+    async_restore_config_backup,
+    async_update_calibration,
+    get_active_config_entry,
+)
 from .const import CONF_ADVISOR_BASE_URL, DEFAULT_ADVISOR_BASE_URL, DOMAIN
-from .profile_store import async_save_custom_profile
+from .history_io import (
+    DEFAULT_MAX_HISTORY_EVENTS,
+    MAX_HISTORY_EVENTS_CAP,
+    async_get_hvac_state_history,
+)
+from .profile_store import async_delete_custom_profile, async_save_custom_profile
 from .profile_validator import validate_producer_profile
+from .schedule_io import async_get_space_schedules, async_update_space_schedule
 
 _NON_EMPTY_STRING = probatio.All(str, probatio.Strip, probatio.NonEmpty())
 
 _ADVISOR_PROMPT = (
-    "HVAC Fusion advisor guides are available via hvac_fusion__get_advisor_guide "
-    "(call with topic='index' to list available guides before building custom "
-    "equipment profiles or running calibration workflows)."
+    "HVAC Fusion advisor tools are available on this API. Call "
+    "hvac_fusion__get_advisor_guide(topic='index') to fetch relevant workflow "
+    "guides before building custom equipment profiles or calibrating spaces, "
+    "boilers, or schedules. Before writing calibration changes, consider calling "
+    "hvac_fusion__export_config_backup so the user can restore if needed."
 )
 
 
@@ -170,6 +186,361 @@ class SaveCustomProfileTool(Tool):
         )
 
 
+class DeleteCustomProfileTool(Tool):
+    """LLM tool removing an unreferenced local custom producer profile."""
+
+    name = "hvac_fusion__delete_custom_profile"
+    title = "Delete unused custom HVAC producer profile"
+    description = (
+        "Delete a locally saved custom/<make>/<model>.json producer profile "
+        "when it is no longer referenced by any configured producer (for example, "
+        "after migrating a producer to an accepted upstream profile via "
+        "hvac_fusion__update_calibration)."
+    )
+    annotations = ToolAnnotations(
+        read_only=False, destructive=True, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema(
+        {
+            probatio.Required(
+                "profile_id",
+                description=(
+                    "Custom profile identifier such as 'custom/mitsubishi/mxz_smxxnamhz.json'."
+                ),
+            ): _NON_EMPTY_STRING,
+        }
+    )
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Delete an unreferenced custom producer profile."""
+        args = self.parameters(tool_input.tool_args)
+        manager = get_manager(hass)
+        result = await async_delete_custom_profile(hass, manager, args["profile_id"])
+        return ToolResult(data=result, error="error" in result)
+
+
+class GetDiagnosticSnapshotTool(Tool):
+    """LLM tool returning the current HVAC Fusion diagnostic & calibration snapshot."""
+
+    name = "hvac_fusion__get_diagnostic_snapshot"
+    title = "Get HVAC Fusion diagnostic snapshot"
+    description = (
+        "Return a comprehensive JSON snapshot of HVAC Fusion topology, resolved "
+        "boiler/heat-pump parameters, spaces, emitter indices, sensor synthesis, "
+        "emitter compensation, modeled recovery rates, tariffs, calibration_notes, "
+        "local custom profiles (with remote-index matches), and scoped history entities."
+    )
+    annotations = ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema({})
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Return live HVAC Fusion diagnostic snapshot."""
+        self.parameters(tool_input.tool_args)
+        manager = get_manager(hass)
+        if manager is None:
+            return ToolResult(
+                data={"error": "HVAC Fusion is not currently loaded."}, error=True
+            )
+        entry = get_active_config_entry(hass, manager)
+        snapshot = await async_build_diagnostic_snapshot(hass, entry, manager)
+        return ToolResult(data=snapshot)
+
+
+class GetStateHistoryTool(Tool):
+    """LLM tool querying Recorder state transitions strictly for HVAC Fusion entities."""
+
+    name = "hvac_fusion__get_state_history"
+    title = "Get HVAC Fusion state transition history"
+    description = (
+        "Query Home Assistant Recorder state and attribute transitions (such as "
+        "hvac_action, active_producer, in_recovery, setpoints, and boiler supply "
+        "estimates) strictly scoped to HVAC Fusion spaces, producers, physical "
+        "emitters, and configured sensors. Window is capped at 14 days."
+    )
+    annotations = ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema(
+        {
+            probatio.Required(
+                "start_time",
+                description="Start of history window in ISO-8601 format (UTC or with offset).",
+            ): _NON_EMPTY_STRING,
+            probatio.Optional(
+                "end_time",
+                description="Optional end of history window in ISO-8601 format (defaults to now UTC).",
+            ): _NON_EMPTY_STRING,
+            probatio.Optional(
+                "entity_ids",
+                description=(
+                    "Optional subset of HVAC Fusion-scoped entity IDs to query "
+                    "(see scoped_history_entities in get_diagnostic_snapshot)."
+                ),
+            ): [_NON_EMPTY_STRING],
+            probatio.Optional(
+                "max_events",
+                default=DEFAULT_MAX_HISTORY_EVENTS,
+                description=(
+                    f"Maximum total transition rows to return (1-{MAX_HISTORY_EVENTS_CAP}, "
+                    f"default {DEFAULT_MAX_HISTORY_EVENTS})."
+                ),
+            ): probatio.All(int, probatio.Range(min=1, max=MAX_HISTORY_EVENTS_CAP)),
+        }
+    )
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Fetch scoped Recorder state transitions."""
+        args = self.parameters(tool_input.tool_args)
+        manager = get_manager(hass)
+        if manager is None:
+            return ToolResult(
+                data={"error": "HVAC Fusion is not currently loaded."}, error=True
+            )
+        result = await async_get_hvac_state_history(
+            hass,
+            manager,
+            start_time=args["start_time"],
+            end_time=args.get("end_time"),
+            entity_ids=args.get("entity_ids"),
+            max_events=args["max_events"],
+        )
+        return ToolResult(data=result, error="error" in result)
+
+
+class GetSpaceSchedulesTool(Tool):
+    """LLM tool reading 7-day native Home Assistant schedules attached to HVAC spaces."""
+
+    name = "hvac_fusion__get_space_schedules"
+    title = "Get HVAC Fusion space schedules"
+    description = (
+        "Read all 7-day native Home Assistant schedule presets attached to HVAC Fusion "
+        "spaces (including monday-sunday blocks, active preset, and editability flags "
+        "for storage vs YAML, Butler-owned, foreign non-HVAC, and UI edit locks)."
+    )
+    annotations = ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema(
+        {
+            probatio.Optional(
+                "space_id",
+                description="Optional space_id to filter results to a single space.",
+            ): _NON_EMPTY_STRING,
+        }
+    )
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Read 7-day space schedule presets."""
+        args = self.parameters(tool_input.tool_args)
+        manager = get_manager(hass)
+        if manager is None:
+            return ToolResult(
+                data={"error": "HVAC Fusion is not currently loaded."}, error=True
+            )
+        result = await async_get_space_schedules(
+            hass, manager, space_id=args.get("space_id")
+        )
+        return ToolResult(data=result, error="error" in result)
+
+
+class UpdateSpaceScheduleTool(Tool):
+    """LLM tool updating an editable native Home Assistant storage HVAC schedule."""
+
+    name = "hvac_fusion__update_space_schedule"
+    title = "Update HVAC Fusion space schedule"
+    description = (
+        "Update one or more days of an editable native Home Assistant storage schedule "
+        "attached to an HVAC Fusion space preset. Omitted weekdays are preserved. "
+        "Refuses edits to Butler-owned schedules, YAML schedules, foreign non-HVAC "
+        "schedules, or schedules locked in the UI. Each block requires 'from', 'to' "
+        "(HH:MM or HH:MM:SS, non-overlapping, from < to), and 'data': "
+        "{hvac_mode, heat_to, cool_to}."
+    )
+    annotations = ToolAnnotations(
+        read_only=False, destructive=False, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema(
+        {
+            probatio.Required(
+                "entity_id",
+                description="Schedule entity ID (e.g. 'schedule.first_floor_winter').",
+            ): _NON_EMPTY_STRING,
+            probatio.Required(
+                "days",
+                description=(
+                    "Object keyed by weekday names ('monday'..'sunday') mapping to "
+                    "lists of {from, to, data: {hvac_mode, heat_to?, cool_to?}} blocks."
+                ),
+            ): dict,
+        }
+    )
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Validate and write updated schedule blocks."""
+        args = self.parameters(tool_input.tool_args)
+        manager = get_manager(hass)
+        if manager is None:
+            return ToolResult(
+                data={"error": "HVAC Fusion is not currently loaded."}, error=True
+            )
+        result = await async_update_space_schedule(
+            hass, manager, entity_id=args["entity_id"], days=args["days"]
+        )
+        return ToolResult(data=result, error="error" in result)
+
+
+class UpdateCalibrationTool(Tool):
+    """LLM tool applying bounded calibration updates to existing HVAC Fusion entities."""
+
+    name = "hvac_fusion__update_calibration"
+    title = "Update HVAC Fusion calibration parameters"
+    description = (
+        "Apply validated calibration updates to existing HVAC Fusion producers, spaces, "
+        "emitters, and outdoor fallback sensors, recording a timestamped audit note in "
+        "calibration_notes. Cannot add/remove producers, spaces, or emitters, change "
+        "physical actuation entity_ids, flip control_enabled, or alter "
+        "heat_pump_safety_band_f (those remain GUI-only). Emitter updates are keyed by "
+        "emitter index string ('0', '1', ...) from get_diagnostic_snapshot."
+    )
+    annotations = ToolAnnotations(
+        read_only=False, destructive=False, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema(
+        {
+            probatio.Required(
+                "updates",
+                description=(
+                    "Object containing any subset of 'outdoor_temperature_fallback_entities', "
+                    "'producers' ({producer_id: {profile?, reset_mode?, demand_ramp_*?, primary_flow_gpm?}}), "
+                    "and 'spaces' ({space_id: {envelope_score?, thermal_mass?, load_factor?, "
+                    "temp_sensors?, occupancy_sensors?, emitters?: {'0': {offset?, design_gpm?, hydronic_elements?}}}})."
+                ),
+            ): dict,
+            probatio.Required(
+                "note",
+                description=(
+                    "Concise human-readable reason for this calibration update "
+                    "(stored in the rolling calibration_notes audit log)."
+                ),
+            ): _NON_EMPTY_STRING,
+        }
+    )
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Validate and persist bounded calibration changes."""
+        args = self.parameters(tool_input.tool_args)
+        manager = get_manager(hass)
+        entry = get_active_config_entry(hass, manager)
+        if entry is None:
+            return ToolResult(
+                data={"error": "HVAC Fusion config entry is not available."}, error=True
+            )
+        result = await async_update_calibration(
+            hass, entry, manager, updates=args["updates"], note=args["note"]
+        )
+        return ToolResult(data=result, error="error" in result)
+
+
+class ExportConfigBackupTool(Tool):
+    """LLM tool exporting a version-stamped backup of current HVAC Fusion options."""
+
+    name = "hvac_fusion__export_config_backup"
+    title = "Export HVAC Fusion config backup"
+    description = (
+        "Export a version-stamped JSON snapshot of current HVAC Fusion options so "
+        "calibration changes can be safely undone with hvac_fusion__restore_config_backup."
+    )
+    annotations = ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema({})
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Export current config entry options with version metadata."""
+        self.parameters(tool_input.tool_args)
+        manager = get_manager(hass)
+        entry = get_active_config_entry(hass, manager)
+        if entry is None:
+            return ToolResult(
+                data={"error": "HVAC Fusion config entry is not available."}, error=True
+            )
+        backup = await async_export_config_backup(hass, entry)
+        return ToolResult(data=backup)
+
+
+class RestoreConfigBackupTool(Tool):
+    """LLM tool restoring a version-matched HVAC Fusion configuration backup."""
+
+    name = "hvac_fusion__restore_config_backup"
+    title = "Restore HVAC Fusion config backup"
+    description = (
+        "Restore calibration settings from a backup previously returned by "
+        "hvac_fusion__export_config_backup. Strictly refuses restores if the backup's "
+        "HVAC Fusion software version does not match the currently installed version, "
+        "and preserves current GUI-only safety settings (control_enabled, "
+        "heat_pump_safety_band_f, producer/space membership, and physical entity_ids)."
+    )
+    annotations = ToolAnnotations(
+        read_only=False, destructive=True, idempotent=True, open_world=False
+    )
+    integration = DOMAIN
+    parameters = probatio.Schema(
+        {
+            probatio.Required(
+                "backup",
+                description="Backup JSON object returned by hvac_fusion__export_config_backup.",
+            ): dict,
+        }
+    )
+
+    @override
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
+    ) -> ToolResult:
+        """Validate version match and restore backed-up calibration options."""
+        args = self.parameters(tool_input.tool_args)
+        manager = get_manager(hass)
+        entry = get_active_config_entry(hass, manager)
+        if entry is None:
+            return ToolResult(
+                data={"error": "HVAC Fusion config entry is not available."}, error=True
+            )
+        result = await async_restore_config_backup(
+            hass, entry, manager, backup=args["backup"]
+        )
+        return ToolResult(data=result, error="error" in result)
+
+
 @callback
 def async_get_tools(
     hass: HomeAssistant, llm_context: LLMContext, api_id: str
@@ -179,6 +550,17 @@ def async_get_tools(
         return None
 
     return LLMTools(
-        tools=[GetAdvisorGuideTool(), SaveCustomProfileTool()],
+        tools=[
+            GetAdvisorGuideTool(),
+            SaveCustomProfileTool(),
+            DeleteCustomProfileTool(),
+            GetDiagnosticSnapshotTool(),
+            GetStateHistoryTool(),
+            GetSpaceSchedulesTool(),
+            UpdateSpaceScheduleTool(),
+            UpdateCalibrationTool(),
+            ExportConfigBackupTool(),
+            RestoreConfigBackupTool(),
+        ],
         prompt=_ADVISOR_PROMPT,
     )

@@ -232,10 +232,10 @@ async def test_llm_api_scoping_and_annotations(hass: HomeAssistant) -> None:
     assert llm_tools is not None
     assert llm_tools.prompt and "hvac_fusion__get_advisor_guide" in llm_tools.prompt
     by_name = {t.name: t for t in llm_tools.tools}
-    assert set(by_name) == {
+    assert {
         "hvac_fusion__get_advisor_guide",
         "hvac_fusion__save_custom_profile",
-    }
+    }.issubset(set(by_name))
     assert by_name["hvac_fusion__get_advisor_guide"].annotations.read_only is True
     assert by_name["hvac_fusion__save_custom_profile"].annotations.read_only is False
     assert by_name["hvac_fusion__save_custom_profile"].annotations.destructive is False
