@@ -443,7 +443,7 @@ def build_topology(
                 floor_area_sqft=float(s_conf.get(CONF_FLOOR_AREA, 300.0)),
                 ceiling_height_ft=float(s_conf.get(CONF_CEILING_HEIGHT, 9.0)),
                 envelope_score=float(raw_env),
-                thermal_mass=int(raw_mass),
+                thermal_mass=float(raw_mass),
                 load_factor=load_factor,
                 priority=int(s_conf.get(CONF_PRIORITY, 5)),
                 shared_boiler_role=shared_role,

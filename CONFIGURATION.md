@@ -4,6 +4,10 @@ HVAC Fusion is configured exclusively through the Home Assistant user interface 
 
 YAML configuration (`configuration.yaml`) is **not supported**. All settings, equipment definitions, room topologies, and tariff rules are stored within Home Assistant's configuration entries and can be modified live without restarting Home Assistant.
 
+> [!TIP]
+> **Recommended: Guided Setup & Calibration via Home Assistant MCP**
+> Once you've added your basic producers and spaces in the UI, an interactive interview with an MCP-capable AI connected to Home Assistant's built-in **MCP Server** (`HA 2026.12+`) is the fastest, most accurate way to finish commissioning—auditing outdoor fallbacks and room sensors, generating custom equipment profiles, entering detailed hydronic radiation specs (`hydronic_elements`), calibrating thermal physics from utility meters, and tuning 7-day schedules. See [Section 8: AI-Assisted Commissioning & Calibration (MCP)](#8-ai-assisted-commissioning--calibration-mcp) below.
+
 ---
 
 ## 1. Initial Setup (Config Flow)
@@ -14,7 +18,6 @@ When first adding the integration from **Settings → Devices & Services → Add
 | :--- | :--- | :--- | :--- |
 | **Integration Title** | Friendly name for this system instance. | String | `HVAC Fusion` |
 | **Outdoor Temperature Sensor** | Entity reporting outdoor ambient air temperature. Used for thermodynamic efficiency (COP) and crossover calculations. | `weather.*` or `sensor.*` | `sensor.outdoor_temperature` |
-| **Solar Export Sensor** *(Optional)* | Entity reporting instantaneous grid solar export in Watts. When positive, electric cost calculations shift to net export credit tariffs. | `sensor.*` | `sensor.envoy_solar_export_watts` |
 | **Control Enabled** | When checked, HVAC Fusion actively actuates physical climate and switch entities. When unchecked (Dry Run mode), it simulates decisions and updates diagnostic sensors without touching hardware. | Boolean | `false` (Dry Run enabled by default) |
 | **Electric Cost per kWh** | Static base electric energy rate in $/kWh. Can be overridden with dynamic sensors in the Options Flow. | Float ($/kWh) | `0.25` |
 | **Gas Cost per Therm** | Static natural gas rate in $/therm. | Float ($/therm) | `1.88` |
@@ -30,7 +33,7 @@ Once installed, click **Configure** on the HVAC Fusion integration card to acces
 * **Manage Producers**: Add, edit, or remove heating and cooling equipment (heat pump outdoor condensers, boilers, furnaces).
 * **Manage Spaces**: Add, edit, or remove thermal zones/rooms, attach delivery emitters, and link schedule presets.
 * **Policies & Tariffs**: Update fuel/electric rates, configure dynamic rate sensors, adjust cycling deadbands, and toggle Dry Run mode.
-* **Environmental Sensors**: Update outdoor temperature or solar export sensor entity IDs.
+* **Outdoor Temperature Sensors**: Update primary and fallback outdoor temperature sensor entity IDs.
 
 ---
 
@@ -99,8 +102,8 @@ A Space represents an independently monitored room or physical zone. Each config
 | **Temperature Sensor** | Current space temperature sensor (from a dedicated room sensor or a climate entity). | `climate.*` or `sensor.*` | Required |
 | **Floor Area** | Floor surface area in square feet. | Sq. Ft. | `300.0` |
 | **Ceiling Height** | Average ceiling height in feet. Space volume ($A \times h$) models thermal capacitance. | Feet | `8.0` |
-| **Insulation & Air Sealing** | Space envelope heat-retention score from `1` (uninsulated & drafty) to `10` (airtight Passive House). See reference table below. | Integer (1–10) | `5` |
-| **Thermal Mass** | How much heat the space's walls and floors absorb and release during setback recovery, from `1` (lightweight & fast-changing) to `5` (heavy masonry/slab). | Integer (1–5) | `3` |
+| **Insulation & Air Sealing** | Space envelope heat-retention score from `1.0` (uninsulated & drafty) to `10.0` (airtight Passive House); decimals supported. See reference table below. | Float (`1.0–10.0`) | `5.0` |
+| **Thermal Mass** | How much heat the space's walls and floors absorb and release during setback recovery, from `1.0` (lightweight & fast-changing) to `5.0` (heavy masonry/slab); decimals supported. | Float (`1.0–5.0`) | `3.0` |
 | **Arbitration Priority** | Weight from `1` (lowest) to `10` (highest). Resolves heating vs. cooling mode conflicts when multiple spaces share an outdoor heat pump. | Integer (1–10) | `5` |
 | **Window / Door Sensor** *(Optional)* | Contact sensor. Opening the window immediately switches the space to `off` to prevent energy waste. | `binary_sensor.*` | Optional |
 | **Shared Boiler Role** | How hydronic heating in this room interacts with shared zone valves: | Selector | `independent` |
@@ -130,7 +133,9 @@ A Space represents an independently monitored room or physical zone. Each config
 
 #### Tuning Scores from Actual Daily Consumption
 
-If you have real energy metering in Home Assistant (circuit-level heat pump monitors, smart gas/electric meters, or utility daily usage), you can dial in your `Insulation & Air Sealing` scores in a few minutes:
+*Tip: You don't have to do the math below by hand—an AI assistant connected via [Home Assistant MCP](#8-ai-assisted-commissioning--calibration-mcp) can pull your Home Assistant Energy meters and Recorder history, regress `envelope_score`, `load_factor`, and `thermal_mass` for every space, and apply calibrated values with a pre-edit backup.*
+
+If you prefer to dial in your `Insulation & Air Sealing` scores manually using Home Assistant energy metering (circuit-level heat pump monitors, smart gas/electric meters, or utility daily usage):
 
 1. **Pick 1–3 cloudy, cold days** (average outdoor temp below ~45°F with minimal sun). Avoid tuning from a bright sunny day, where passive solar gain through windows naturally lowers actual heating below the model's baseline.
 2. **Record HVAC Fusion's 24-hour estimate:** Enable the opt-in **Estimated heating cost** sensor (or sum 24 hourly bars in a Statistics Graph card) for the same 24-hour window.
@@ -222,3 +227,34 @@ Once configured, place the virtual `climate.<space_id>_space` thermostats on you
   * `sensor.hvac_fusion_economic_crossover_temperature`: Central coordinator break-even switchover temperature (with `break_even_cop`, `heat_pump`, `auxiliary_producer`, `system_phase`, and `control_enabled` attributes).
   * `sensor.hvac_fusion_<producer_id>`: Dedicated status sensor for each energy producer reporting operational state (`idle`, `heating`, `cooling`, `locked_out`) with producer-specific metrics (current COP, capacity derate, mode lock, estimated return temp, AFUE/efficiency, condensing state, and active spaces).
   * `climate.<space_id>_space`: Space virtual thermostat with room-specific state (`active_producer`, `active_delivery_units`, `cycling_emitters`, `phase`, `in_recovery`, `window_open`, and dispatch `explanation`).
+
+---
+
+## 8. AI-Assisted Commissioning & Calibration (MCP)
+
+HVAC Fusion ships with native Home Assistant MCP tools and built-in Advisor guides (requires Home Assistant `2026.12+` with the **Model Context Protocol Server** integration enabled). Running an interactive MCP interview is **recommended** both right after initial setup and after collecting ~30 days of seasonal data.
+
+### How to Run an Interview
+1. Enable Home Assistant's built-in **Model Context Protocol Server** integration and connect your preferred external AI client.
+2. Start a conversation and ask it to help with HVAC Fusion—for example:
+   - *"Commission my HVAC Fusion setup and audit my sensors."*
+   - *"Build a custom equipment profile for my `<make> <model>`."*
+   - *"Calibrate HVAC Fusion's space physics against my last 30 days of utility meters."*
+   - *"Audit my HVAC Fusion 7-day schedules for efficiency."*
+3. Your AI automatically discovers HVAC Fusion's built-in guides (`hvac_fusion__get_advisor_guide`) and diagnostic/calibration tools—no manual prompt templates required.
+
+### What MCP Can & Cannot Change
+- **MCP-Managed (validated, range-clamped, with version-stamped backup/restore):**
+  - Installing/removing local custom equipment profiles (`.storage/hvac_fusion/profiles/custom/...`) and switching a producer to a matching upstream profile.
+  - Tuning calibrated parameters (`envelope_score`, `load_factor`, `thermal_mass`, modulating boiler reset curves & `primary_flow_gpm`, hydronic `design_gpm` & `hydronic_elements`, emitter offsets).
+  - Curating outdoor temperature fallbacks and per-space temperature/occupancy sensor pools (including tagging remote/magic-eye/CN105 mini-split sensors as ambient).
+  - Reading and updating user-owned 7-day `schedule.*` entities (respecting active UI edit locks and read-only foreign/YAML/Butler schedules).
+- **Strictly UI-Only (never editable via MCP):**
+  - Enabling/disabling physical hardware actuation (`control_enabled`).
+  - Changing hard safety limits (`heat_pump_safety_band_f`).
+  - Adding or removing producers, spaces, or physical actuation `entity_id`s.
+  - Mutating Butler-owned schedules.
+
+### Recommended Timing
+- **Initial commissioning:** Right after adding your producers, spaces, and sensors (or whenever you add new sensors or HVAC equipment).
+- **Metered physics & schedule audit:** After ~30 days of seasonal heating or cooling data so the AI has representative metered history to calibrate against.

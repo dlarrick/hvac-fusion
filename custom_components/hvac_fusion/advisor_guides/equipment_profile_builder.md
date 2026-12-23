@@ -55,3 +55,9 @@ Never fabricate missing curve points. If a datasheet gives power input (kW) and 
    - Target repository path: `producers/<manufacturer_slug>/<series_or_model_slug>.json`
    - Complete formatted JSON (2-space indent)
    - Source citation(s) (NEEP ID / AHRI reference / submittal document name + URL) and a brief note that contributions to `hvac-profiles` are licensed under **CC BY-SA 4.0**.
+
+### 6. Custom-to-Upstream Profile Lifecycle Check (HA MCP)
+When inspecting an existing installation via `hvac_fusion__get_diagnostic_snapshot`, review `custom_profiles` (metadata only—local curve JSON is not returned over MCP):
+- **Matching upstream profile published (`matching_remote_profile_id` is non-null):** Fetch the published remote profile at `https://dlarrick.github.io/hvac-profiles/v1/producers/<matching_remote_profile_id>`, review it with the user, and ask whether they want to switch any referencing producer (`in_use_by_producers`) to the upstream profile via `hvac_fusion__update_calibration` and/or remove the local copy via `hvac_fusion__delete_custom_profile`.
+- **Unused local copy (`in_use_by_producers` is empty):** Offer to delete it via `hvac_fusion__delete_custom_profile` (after user confirmation).
+- **Unshared local profile (`matching_remote_profile_id` is null):** Offer to format it as a community PR to `dlarrick/hvac-profiles`.

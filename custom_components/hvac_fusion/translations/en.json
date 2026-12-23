@@ -7,7 +7,6 @@
         "data": {
           "name": "Coordinator Name",
           "outdoor_temperature_entity": "Outdoor Temperature Sensor or Weather Entity",
-          "solar_export_entity": "Solar Export Sensor (Optional)",
           "control_enabled": "Enable Physical Control (Uncheck for Dry-Run mode)"
         }
       }
@@ -31,7 +30,7 @@
         "title": "HVAC Fusion Options",
         "description": "Select a configuration section to manage.",
         "menu_options": {
-          "global_settings": "Environmental Sensors (Weather & Solar)",
+          "global_settings": "Outdoor Temperature Sensors",
           "producers_menu": "Manage Producers (Heat Pumps & Boilers)",
           "spaces_menu": "Manage Spaces (Rooms & Zones)",
           "policies_menu": "Tariffs, Safety Limits & Operational Policies",
@@ -39,12 +38,11 @@
         }
       },
       "global_settings": {
-        "title": "Environmental Sensors",
-        "description": "Configure primary and optional fallback outdoor temperature sources and solar generation export sensor.",
+        "title": "Outdoor Temperature Sensors",
+        "description": "Configure primary and optional fallback outdoor temperature sources.",
         "data": {
           "outdoor_temperature_entity": "Primary Outdoor Temperature Sensor or Weather Entity",
-          "outdoor_temperature_fallback_entities": "Fallback Outdoor Temperature Sources (Optional, in priority order)",
-          "solar_export_entity": "Solar Export Sensor (Optional)"
+          "outdoor_temperature_fallback_entities": "Fallback Outdoor Temperature Sources (Optional, in priority order)"
         },
         "data_description": {
           "outdoor_temperature_fallback_entities": "Ordered backup sensor or weather entities used automatically if the primary outdoor sensor goes offline or stale."
@@ -249,7 +247,7 @@
           "temp_sensors": "Additional room or emitter temperature sensors in this space. Co-located sensors sharing a Home Assistant Area fuse into one room vote; off mini-splits are automatically down-weighted.",
           "occupancy_sensors": "Optional room occupancy/presence sensors (e.g. Ecobee SmartSensors, mmWave/PIR) used to weight occupied rooms higher and let proven-empty rooms float.",
           "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House). Decimal values (e.g. 4.25) are supported.",
-          "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab).",
+          "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab). Decimal values (e.g. 3.5) are supported.",
           "priority": "Higher number wins when spaces sharing an outdoor mini-split unit request conflicting modes (heating vs. cooling).",
           "shared_boiler_role": "Select 'Independent' if this space has its own dedicated zone valve/thermostat. If multiple spaces share a single hydronic heating loop, set the space with the controlling wall thermostat to 'Primary', and spaces without thermostats to 'Secondary' (they receive passive heat when primary calls).",
           "window_sensor": "Optional binary sensor (door or window). When open, HVAC for this space will be paused.",
@@ -301,7 +299,7 @@
           "temp_sensors": "Additional room or emitter temperature sensors in this space. Co-located sensors sharing a Home Assistant Area fuse into one room vote; off mini-splits are automatically down-weighted.",
           "occupancy_sensors": "Optional room occupancy/presence sensors (e.g. Ecobee SmartSensors, mmWave/PIR) used to weight occupied rooms higher and let proven-empty rooms float.",
           "envelope_score": "How well-insulated and air-sealed this space is (1 = uninsulated & drafty, 3 = older/lightly insulated, 5 = average existing home, 7 = modern well-insulated, 10 = airtight Passive House). Decimal values (e.g. 4.25) are supported.",
-          "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab).",
+          "thermal_mass": "How much heat this space's walls and floors retain (1 = lightweight & fast-changing, e.g. drywall/carpet; 3 = average wood/plaster; 5 = heavy masonry/concrete slab). Decimal values (e.g. 3.5) are supported.",
           "priority": "Higher number wins when spaces sharing an outdoor mini-split unit request conflicting modes (heating vs. cooling).",
           "shared_boiler_role": "Select 'Independent' if this space has its own dedicated zone valve/thermostat. If multiple spaces share a single hydronic heating loop, set the space with the controlling wall thermostat to 'Primary', and spaces without thermostats to 'Secondary' (they receive passive heat when primary calls).",
           "window_sensor": "Optional binary sensor (door or window). When open, HVAC for this space will be paused.",

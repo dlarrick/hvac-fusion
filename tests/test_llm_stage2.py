@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,10 @@ from hvac_crossover import BoilerResetMode, EmitterType
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.hvac_fusion import HvacFusionManager
+from custom_components.hvac_fusion.advisor_store import (
+    async_get_advisor_guide,
+    async_list_advisor_guides,
+)
 from custom_components.hvac_fusion.calibration_io import async_get_integration_version
 from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
 from custom_components.hvac_fusion.config_flow import HvacFusionOptionsFlowHandler
@@ -67,6 +72,7 @@ from custom_components.hvac_fusion.const import (
     CONF_ZONE_ID,
     DOMAIN,
     MAX_CALIBRATION_NOTES,
+    AdvisorGuideSource,
     HistoryEntityRole,
     RecoveryRateUnavailableReason,
     RecoverySourceKind,
@@ -234,6 +240,7 @@ async def test_stage2_llm_tools_registration_and_openapi_31(
     by_name = {t.name: t for t in llm_tools.tools}
     expected_names = {
         "hvac_fusion__get_advisor_guide",
+        "hvac_fusion__get_ui_structure",
         "hvac_fusion__save_custom_profile",
         "hvac_fusion__delete_custom_profile",
         "hvac_fusion__get_diagnostic_snapshot",
@@ -246,6 +253,7 @@ async def test_stage2_llm_tools_registration_and_openapi_31(
     }
     assert set(by_name) == expected_names
 
+    assert by_name["hvac_fusion__get_ui_structure"].annotations.read_only is True
     assert by_name["hvac_fusion__get_diagnostic_snapshot"].annotations.read_only is True
     assert by_name["hvac_fusion__get_state_history"].annotations.read_only is True
     assert by_name["hvac_fusion__get_space_schedules"].annotations.read_only is True
@@ -916,7 +924,7 @@ async def test_update_calibration_bounds_gui_only_guards_and_notes(
                     "spaces": {
                         "first_floor": {
                             "envelope_score": 4.25,
-                            "thermal_mass": 4,
+                            "thermal_mass": 3.5,
                             "load_factor": 1.35,
                             "temp_sensors": [
                                 {
@@ -1108,7 +1116,7 @@ async def test_config_flow_advanced_sections_and_fine_envelope_preservation(
     flow.handler = entry.entry_id
     # Access config_entry via internal property override
     with patch.object(HvacFusionOptionsFlowHandler, "config_entry", new=entry):
-        # 1. space_edit directly accepts float envelope_score (4.25) & load_factor
+        # 1. space_edit directly accepts float envelope_score (4.25), thermal_mass (3.5) & load_factor
         flow._selected_space_id = "first_floor"
         form = await flow.async_step_space_edit()
         assert form["step_id"] == "space_edit"
@@ -1117,7 +1125,7 @@ async def test_config_flow_advanced_sections_and_fine_envelope_preservation(
                 CONF_NAME: "First Floor",
                 CONF_TEMP_SENSOR: "sensor.ff_temp",
                 CONF_ENVELOPE_SCORE: 4.25,
-                CONF_THERMAL_MASS: "3",
+                CONF_THERMAL_MASS: 3.5,
                 "advanced_section": {
                     CONF_LOAD_FACTOR: 1.35,
                     "reset_advanced_defaults": False,
@@ -1126,6 +1134,7 @@ async def test_config_flow_advanced_sections_and_fine_envelope_preservation(
         )
         sp = flow._options[CONF_SPACES][0]
         assert sp[CONF_ENVELOPE_SCORE] == 4.25
+        assert sp[CONF_THERMAL_MASS] == 3.5
         assert sp[CONF_LOAD_FACTOR] == 1.35
 
         # Updating directly to another float works cleanly
@@ -1134,7 +1143,7 @@ async def test_config_flow_advanced_sections_and_fine_envelope_preservation(
                 CONF_NAME: "First Floor",
                 CONF_TEMP_SENSOR: "sensor.ff_temp",
                 CONF_ENVELOPE_SCORE: 4.75,
-                CONF_THERMAL_MASS: "3",
+                CONF_THERMAL_MASS: 4.25,
                 "advanced_section": {
                     CONF_LOAD_FACTOR: 1.35,
                     "reset_advanced_defaults": False,
@@ -1142,20 +1151,22 @@ async def test_config_flow_advanced_sections_and_fine_envelope_preservation(
             }
         )
         assert sp[CONF_ENVELOPE_SCORE] == 4.75
+        assert sp[CONF_THERMAL_MASS] == 4.25
 
-        # Reset advanced defaults clears load_factor while normalizing whole envelope_score
+        # Reset advanced defaults clears load_factor while normalizing whole scores
         await flow.async_step_space_edit(
             {
                 CONF_NAME: "First Floor",
                 CONF_TEMP_SENSOR: "sensor.ff_temp",
                 CONF_ENVELOPE_SCORE: 5.0,
-                CONF_THERMAL_MASS: "3",
+                CONF_THERMAL_MASS: 3.0,
                 "advanced_section": {
                     "reset_advanced_defaults": True,
                 },
             }
         )
         assert sp[CONF_ENVELOPE_SCORE] == 5
+        assert sp[CONF_THERMAL_MASS] == 3
         assert CONF_LOAD_FACTOR not in sp
 
         # 2. producer_edit saves and resets modulating boiler advanced params
@@ -1483,3 +1494,275 @@ async def test_adversarial_regression_guards(
         sec_rates["first_floor"]["sources"][RecoverySourceKind.BOILER.value]["note"]
         == RecoveryRateUnavailableReason.SHARED_BOILER_SECONDARY.value
     )
+
+
+@pytest.mark.asyncio
+async def test_all_bundled_advisor_guides_load_offline_without_internal_jargon(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    """All 4 bundled Advisor guides list and load cleanly offline with zero internal tier jargon."""
+    hass.config.config_dir = str(tmp_path)
+    expected_ids = {
+        "equipment_profile_builder",
+        "fusion_commissioning_and_sensors",
+        "fusion_physics_calibration",
+        "fusion_schedule_efficiency_audit",
+    }
+    with patch(
+        "custom_components.hvac_fusion.advisor_store._get_clientsession_safe",
+        return_value=None,
+    ):
+        listed = await async_list_advisor_guides(hass)
+        assert {g["id"] for g in listed["guides"]} == expected_ids
+        for guide_id in sorted(expected_ids):
+            doc = await async_get_advisor_guide(hass, guide_id)
+            assert "error" not in doc, guide_id
+            assert doc["source"] == AdvisorGuideSource.BUNDLED.value
+            content = doc["content"]
+            assert len(content.strip()) > 200
+            assert not re.search(r"\btier[\s_-]?[1-4]\b", content, re.I), guide_id
+
+
+@pytest.mark.asyncio
+async def test_get_ui_structure_tool_matches_strings_json(hass: HomeAssistant) -> None:
+    """hvac_fusion__get_ui_structure mirrors strings.json verbatim with zero drift."""
+    import json
+
+    ctx = _make_llm_context()
+    llm_tools = async_get_tools(hass, ctx, LLM_API_HOME_ASSISTANT)
+    assert llm_tools is not None
+    assert "hvac_fusion__get_ui_structure" in (llm_tools.prompt or "")
+    tool = next(t for t in llm_tools.tools if t.name == "hvac_fusion__get_ui_structure")
+    res = await tool.async_call(hass, ToolInput(tool_name=tool.name, tool_args={}), ctx)
+    assert res.error is False
+    data = res.data
+
+    strings_path = (
+        Path(__file__).resolve().parent.parent
+        / "custom_components"
+        / "hvac_fusion"
+        / "strings.json"
+    )
+    strings_data = json.loads(strings_path.read_text(encoding="utf-8"))
+    options_steps = strings_data["options"]["step"]
+
+    assert data["root_menu"] == options_steps["init"]["menu_options"]
+    assert options_steps["init"]["menu_options"]["finish"] in data["commit_required"]
+    assert {
+        "add_producer",
+        "delete_producer",
+        "add_space",
+        "delete_space",
+        "add_emitter",
+        "delete_emitter",
+        "change_physical_entity_id",
+        "toggle_control_enabled",
+        "change_heat_pump_safety_band",
+    }.issubset(set(data["gui_only_tasks"]))
+    assert "Delete this emitter" in data["gui_only_tasks"]["delete_emitter"]
+    assert "Save & Exit" in data["gui_only_tasks"]["toggle_control_enabled"]
+
+    # Recursively verify every step, section, and field label matches strings.json verbatim
+    visited_steps: set[str] = set()
+
+    def _verify_tree(nodes: dict[str, Any]) -> None:
+        for step_id, node in nodes.items():
+            assert step_id in options_steps, f"Unknown step_id {step_id}"
+            visited_steps.add(step_id)
+            raw = options_steps[step_id]
+            assert node["title"] == raw["title"]
+
+            sec_keys: set[str] = set()
+            for sec_id, sec in node.get("sections", {}).items():
+                raw_sec = raw["sections"][sec_id]
+                assert sec["name"] == raw_sec["name"]
+                for fk, flabel in sec["fields"].items():
+                    assert flabel == raw_sec["data"][fk]
+                    sec_keys.add(fk)
+
+            for fk, flabel in node.get("fields", {}).items():
+                assert fk not in sec_keys, f"Duplicate section field {fk} in {step_id}"
+                assert flabel == raw["data"][fk]
+
+            if "children" in node:
+                _verify_tree(node["children"])
+
+    _verify_tree(data["menus"])
+    assert {
+        "global_settings",
+        "producers_menu",
+        "producer_add",
+        "producer_edit",
+        "spaces_menu",
+        "space_add",
+        "space_manage",
+        "space_edit",
+        "presets_menu",
+        "preset_add",
+        "preset_edit",
+        "emitters_menu",
+        "emitter_add",
+        "emitter_edit",
+        "space_delete",
+        "policies_menu",
+    }.issubset(visited_steps)
+
+    # Confirm 1-based vs 0-based emitter index guidance is present
+    emitters_notes = " ".join(
+        data["menus"]["spaces_menu"]["children"]["space_manage"]["children"][
+            "emitters_menu"
+        ]["notes"]
+    )
+    assert "1-based" in emitters_notes and "0-based" in emitters_notes
+
+
+@pytest.mark.asyncio
+async def test_update_calibration_allows_note_only_commissioning_record(
+    hass: HomeAssistant,
+) -> None:
+    """updates={} records a commissioning verification note without reloading or mutating params."""
+    entry, mgr, _ = await _setup_loaded_manager(hass, _base_options())
+    ctx = _make_llm_context()
+    llm_tools = async_get_tools(hass, ctx, LLM_API_HOME_ASSISTANT)
+    assert llm_tools is not None
+    cal_tool = next(
+        t for t in llm_tools.tools if t.name == "hvac_fusion__update_calibration"
+    )
+
+    with patch.object(
+        hass.config_entries, "async_reload", new_callable=AsyncMock
+    ) as mock_reload:
+        res = await cal_tool.async_call(
+            hass,
+            ToolInput(
+                tool_name=cal_tool.name,
+                tool_args={
+                    "updates": {},
+                    "note": "Commissioning verified: ODU grouping and shared boiler zones confirmed.",
+                },
+            ),
+            ctx,
+        )
+
+    assert res.error is False
+    assert res.data["updated"] is True
+    assert res.data["changes"] == []
+    assert res.data["note_recorded"]["changed_paths"] == []
+    assert "ODU grouping" in res.data["note_recorded"]["note"]
+    mock_reload.assert_not_called()
+    assert len(entry.options[CONF_CALIBRATION_NOTES]) == 1
+    assert len(mgr.conf[CONF_CALIBRATION_NOTES]) == 1
+
+
+@pytest.mark.asyncio
+async def test_primary_outdoor_and_space_temp_sensor_calibration_and_snapshot_fields(
+    hass: HomeAssistant,
+) -> None:
+    """Primary outdoor/space sensors calibrate & restore cleanly; snapshot includes priority & resolved_afue."""
+    opts = _base_options()
+    opts[CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES] = [
+        "weather.nws_backup",
+        "sensor.pws_outdoor",
+    ]
+    opts[CONF_PRODUCERS]["steam"] = {
+        CONF_NAME: "Steam Boiler",
+        CONF_TYPE: "steam_boiler",
+        CONF_FUEL_TYPE: "natural_gas",
+        CONF_NOMINAL_BTU: 90000.0,
+    }
+    hass.states.async_set("weather.nws_backup", "31.0", {"temperature": 31.0})
+    hass.states.async_set("sensor.pws_outdoor", "30.5")
+    hass.states.async_set("sensor.living_room_ambient", "67.5")
+    entry, _, _ = await _setup_loaded_manager(hass, opts)
+    ctx = _make_llm_context()
+    llm_tools = async_get_tools(hass, ctx, LLM_API_HOME_ASSISTANT)
+    assert llm_tools is not None
+    by_name = {t.name: t for t in llm_tools.tools}
+
+    # 1. Snapshot exposes spaces[].priority and producers.*.resolved_afue
+    snap_res = await by_name["hvac_fusion__get_diagnostic_snapshot"].async_call(
+        hass,
+        ToolInput(tool_name="hvac_fusion__get_diagnostic_snapshot", tool_args={}),
+        ctx,
+    )
+    assert snap_res.error is False
+    assert snap_res.data["spaces"][0]["priority"] == 5
+    assert snap_res.data["producers"]["boiler"]["resolved_afue"] == pytest.approx(0.95)
+    assert snap_res.data["producers"]["steam"]["resolved_afue"] == pytest.approx(0.81)
+
+    # 2. Export backup before updating primary outdoor & space temp_sensor
+    exp_res = await by_name["hvac_fusion__export_config_backup"].async_call(
+        hass,
+        ToolInput(tool_name="hvac_fusion__export_config_backup", tool_args={}),
+        ctx,
+    )
+    assert exp_res.error is False
+    backup = exp_res.data
+
+    # 3. Promote sensor.pws_outdoor to primary (auto-dedupes from fallbacks) & swap space temp_sensor
+    cal_res = await by_name["hvac_fusion__update_calibration"].async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__update_calibration",
+            tool_args={
+                "updates": {
+                    CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.pws_outdoor",
+                    CONF_SPACES: {
+                        "first_floor": {
+                            CONF_TEMP_SENSOR: "sensor.living_room_ambient",
+                        }
+                    },
+                },
+                "note": "Promoted local PWS and replaced blended primary space sensor.",
+            },
+        ),
+        ctx,
+    )
+    assert cal_res.error is False
+    assert entry.options[CONF_OUTDOOR_TEMPERATURE_ENTITY] == "sensor.pws_outdoor"
+    assert entry.options[CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES] == [
+        "weather.nws_backup"
+    ]
+    assert (
+        entry.options[CONF_SPACES][0][CONF_TEMP_SENSOR] == "sensor.living_room_ambient"
+    )
+
+    # 4. Reject invalid domain or null on primary outdoor / space temp_sensor
+    bad_out = await by_name["hvac_fusion__update_calibration"].async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__update_calibration",
+            tool_args={
+                "updates": {CONF_OUTDOOR_TEMPERATURE_ENTITY: "light.porch"},
+                "note": "Invalid outdoor domain",
+            },
+        ),
+        ctx,
+    )
+    assert bad_out.error is True
+
+    bad_space = await by_name["hvac_fusion__update_calibration"].async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__update_calibration",
+            tool_args={
+                "updates": {CONF_SPACES: {"first_floor": {CONF_TEMP_SENSOR: None}}},
+                "note": "Null primary space temp_sensor",
+            },
+        ),
+        ctx,
+    )
+    assert bad_space.error is True
+
+    # 5. Backup restore reverts both primary outdoor & space temp_sensor
+    res_restore = await by_name["hvac_fusion__restore_config_backup"].async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__restore_config_backup",
+            tool_args={"backup": backup},
+        ),
+        ctx,
+    )
+    assert res_restore.error is False
+    assert entry.options[CONF_OUTDOOR_TEMPERATURE_ENTITY] == "sensor.outdoor_temp"
+    assert entry.options[CONF_SPACES][0][CONF_TEMP_SENSOR] == "sensor.ff_temp"

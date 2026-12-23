@@ -32,7 +32,10 @@ hvac-fusion/
 │       ├── translations/
 │       │   └── en.json               # English UI translation strings (mirrors strings.json)
 │       ├── advisor_guides/           # Bundled offline fallback Advisor guides
-│       │   └── equipment_profile_builder.md
+│       │   ├── equipment_profile_builder.md
+│       │   ├── fusion_commissioning_and_sensors.md
+│       │   ├── fusion_physics_calibration.md
+│       │   └── fusion_schedule_efficiency_audit.md
 │       ├── advisor_store.py          # Hosted + bundled Advisor guide loader (ETag + SHA-256)
 │       ├── __init__.py               # HvacFusionManager: thin HA coordinator & lifecycle orchestration
 │       ├── calibration_io.py         # Diagnostic snapshot, bounded calibration updates & version-gated backups
@@ -45,7 +48,7 @@ hvac-fusion/
 │       ├── frontend_loader.py        # Uncached, version-fingerprinted Lovelace resource auto-loader
 │       ├── history_io.py             # Scoped Recorder state-transition history reader for MCP advisor
 │       ├── icons.json                # Custom icon mapping definitions
-│       ├── llm.py                    # Native HA LLM / MCP tools (10 admin tools on LLM_API_HOME_ASSISTANT)
+│       ├── llm.py                    # Native HA LLM / MCP tools (11 admin tools on LLM_API_HOME_ASSISTANT)
 │       ├── manifest.json             # Home Assistant integration manifest & dependency pins
 │       ├── profile_store.py          # Remote/custom producer profile catalog fetch, cache, save, delete & resolver
 │       ├── profile_validator.py      # Pure-Python v1 producer profile schema & physics validator
@@ -56,7 +59,8 @@ hvac-fusion/
 │       ├── services.py               # HA service registration (schedule lock, comfort boost, rapid recovery)
 │       ├── services.yaml             # Service call schemas
 │       ├── strings.json              # Source UI translation strings
-│       └── topology_builder.py       # Pure-Python config-to-SystemTopology builder & generic hydronic/boiler defaults
+│       ├── topology_builder.py       # Pure-Python config-to-SystemTopology builder & generic hydronic/boiler defaults
+│       └── ui_structure.py           # Structured Options Flow UI tree generated from strings.json for MCP guidance
 ├── docs/
 │   └── images/                       # Documentation screenshots and visual assets
 │       ├── hvac_fusion_status_card.png

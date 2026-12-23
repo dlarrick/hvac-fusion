@@ -21,6 +21,7 @@ HVAC Fusion uses the core physics and arbitration engine from [`hvac-crossover`]
 - **Virtual Space Climate Entities**: Exposes unified climate entities to Home Assistant, controlling multiple underlying climate entities per space, for intuitive schedule and thermostat card control (`heat_cool`, `heat`, `cool`, `off`).
 - **Custom Lovelace Schedule & Status Cards**: Ships with built-in dashboard cards (`schedule-preset-card` and `hvac-fusion-status-card`) for visual 7-day schedule creation and editing, real-time 24-hour preset timeline tracking, temporary comfort bump adjustments, and expandable room diagnostics.
 - **Flexible Native Schedule Integration**: Follows native Home Assistant `schedule` entities via customizable preset modes.
+- **Built-In AI Advisor Support (Home Assistant MCP)**: Exposes native, safety-bounded tools and built-in Advisor guides over Home Assistant's MCP server (`2026.12+`) so an external AI can interview you to commission sensors, build missing equipment profiles, calibrate thermal physics from utility meters, and audit 7-day schedules.
 - **Monitoring / Shadow Mode**: Supports a `control_enabled: false` mode with diagnostic reporting services to validate behavior before commanding physical equipment.
 
 ## Concept
@@ -148,9 +149,8 @@ If you do have smart thermostats and connected mini-splits, HVAC Fusion can do m
 
 For complete field descriptions and setup details, see the [Configuration Reference](CONFIGURATION.md).
 
-1. Environmental Sensors:
-   - Outdoor temperature sensor
-   - Solar export sensor (optional)
+1. Outdoor Temperature Sensors:
+   - Primary outdoor temperature sensor and optional ordered fallbacks
 2. Manage Producers:
    - Boilers (natural gas, propane, or fuel oil, with manufacturer or generic profiles)
    - Heat pump outdoor units (with manufacturer or generic profiles)
@@ -191,6 +191,22 @@ This space has one hydronic zone for the whole floor, and each bedroom has its o
 ### Dry Run Mode (Next Step Before Going Live)
 
 Once you're ready to link your physical thermostats (`entity_id`) to your emitters, leave **Control Enabled** unchecked (Dry Run mode, enabled by default). HVAC Fusion will read your physical thermostats' live states and log the exact mode and setpoint commands it *would* send to Home Assistant's logbook/system log—without actually actuating your hardware (`control_enabled: false` on the crossover sensor). Note that your virtual Space climate entities (`climate.<space_id>_space`) still need to be in `heat` or `heat_cool` mode (not `off`) so HVAC Fusion knows your target comfort bounds when simulating load, costs, and savings.
+
+### AI-Assisted Commissioning, Calibration & Audits (Recommended via Home Assistant MCP)
+
+While HVAC Fusion works out of the box with manual UI configuration, running an **interactive MCP interview** with an external AI assistant (Claude, ChatGPT, Gemini, etc.) connected to Home Assistant's built-in **Model Context Protocol (MCP) Server** (`Home Assistant 2026.12+`) is **strongly recommended**.
+
+HVAC Fusion natively exposes read/write Advisor tools and built-in step-by-step guides over HA's MCP server—no prompts or URLs to copy-paste. Once your AI client is connected to Home Assistant's MCP server, simply ask it to:
+- **Build a missing equipment profile** from NEEP/AHRI/manufacturer submittal data and install it locally (plus draft an upstream PR to `hvac-profiles`).
+- **Commission & curate your setup**—auditing outdoor temperature failovers, Home Assistant Area assignments, multi-sensor room pools (including remote/magic-eye/CN105 mini-split sensors), and modulating boiler / hydronic radiation parameters.
+- **Calibrate your home's thermal physics** (`envelope_score`, `load_factor`, `thermal_mass`) against your actual Home Assistant Energy meters, Recorder history, and modeled recovery rates.
+- **Audit & tune your 7-day schedules** for heat-pump part-load efficiency, boiler condensing, and setback recovery.
+
+**Safety Boundaries:** All MCP configuration writes are strictly schema-validated, range-clamped, and backed by version-stamped config backup/restore tools. An MCP assistant can **never** flip `control_enabled` to live, alter low-ambient safety limits, add or delete physical equipment entities, or overwrite Butler-owned schedules—those remain strictly UI-only.
+
+**When to Run an Interview:**
+- **Initial commissioning:** Right after adding your producers, spaces, and sensors (or anytime your equipment or sensors change).
+- **Metered physics & schedule audit:** After roughly **30 days** of heating or cooling runtime data so the AI has clean metered history to calibrate against.
 
 ## Entities & Attributes
 
