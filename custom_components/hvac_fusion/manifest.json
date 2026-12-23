@@ -3,7 +3,9 @@
   "name": "HVAC Fusion",
   "after_dependencies": [
     "frontend",
-    "http"
+    "http",
+    "recorder",
+    "schedule"
   ],
   "categories": [
     "climate"
