@@ -35,7 +35,7 @@ hvac-fusion/
 │       │   ├── equipment_profile_builder.md
 │       │   ├── fusion_commissioning_and_sensors.md
 │       │   ├── fusion_physics_calibration.md
-│       │   └── fusion_schedule_efficiency_audit.md
+│       │   └── schedule_efficiency_audit.md
 │       ├── advisor_store.py          # Hosted + bundled Advisor guide loader (ETag + SHA-256)
 │       ├── __init__.py               # HvacFusionManager: thin HA coordinator & lifecycle orchestration
 │       ├── calibration_io.py         # Diagnostic snapshot, bounded calibration updates & version-gated backups

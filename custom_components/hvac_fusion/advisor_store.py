@@ -64,15 +64,16 @@ _BUNDLED_GUIDES: dict[str, dict[str, str]] = {
         ),
         "file": "fusion_physics_calibration.md",
     },
-    "fusion_schedule_efficiency_audit": {
-        "id": "fusion_schedule_efficiency_audit",
-        "title": "HVAC Fusion 7-Day Schedule & Efficiency Audit",
+    "schedule_efficiency_audit": {
+        "id": "schedule_efficiency_audit",
+        "title": "7-Day Schedule & Efficiency Audit",
         "description": (
             "Audit and optimize 7-day native Home Assistant heating/cooling "
-            "schedules and review monthly dual-fuel savings using heat-pump "
-            "part-load, boiler condensing, and thermal-mass physics."
+            "schedules across HVAC Fusion and/or HVAC Butler, keeping tractable "
+            "plant-physics and metered-cost findings cleanly separated from "
+            "refutable observed-behavior hypotheses and Almanac constraints."
         ),
-        "file": "fusion_schedule_efficiency_audit.md",
+        "file": "schedule_efficiency_audit.md",
     },
 }
 
