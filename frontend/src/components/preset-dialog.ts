@@ -1,6 +1,6 @@
 import { LitElement, html, css } from 'lit';
-import { customElement, property, state } from 'lit/decorators.js';
-import { DAY_LABELS, InternalBlock, ScheduleDay } from '../types';
+import { property, state } from 'lit/decorators.js';
+import { DAY_LABELS, HvacMode, HvacModeValue, InternalBlock } from '../types';
 import { formatTimeDisplay } from '../utils/time';
 import { getCoolColor, getCoolTextColor, getHeatColor, getHeatTextColor } from '../utils/colors';
 
@@ -11,7 +11,7 @@ export class PresetDialog extends LitElement {
   @property({ type: Number }) minTemp = 45;
   @property({ type: Number }) maxTemp = 85;
 
-  @state() private currentMode: 'heat_cool' | 'heat' | 'cool' | 'off' = 'heat_cool';
+  @state() private currentMode: HvacModeValue = HvacMode.HEAT_COOL;
   @state() private heatTo = 68;
   @state() private coolTo = 74;
   @state() private splitMinute = 720;
@@ -357,14 +357,23 @@ export class PresetDialog extends LitElement {
     );
   }
 
-  private handleSetMode(mode: 'heat_cool' | 'heat' | 'cool' | 'off') {
+  private handleSetMode(mode: HvacModeValue) {
     this.currentMode = mode;
+    if (mode === HvacMode.HEAT_COOL && this.coolTo < this.heatTo + this.minDeadband) {
+      const desiredCool = this.heatTo + this.minDeadband;
+      if (desiredCool <= this.maxTemp) {
+        this.coolTo = desiredCool;
+      } else {
+        this.coolTo = this.maxTemp;
+        this.heatTo = Math.max(this.minTemp, this.maxTemp - this.minDeadband);
+      }
+    }
   }
 
   private stepHeat(delta: number) {
     const next = this.heatTo + delta;
-    if (next < this.minTemp) return;
-    if (this.currentMode === 'heat_cool' && next > this.coolTo - this.minDeadband) {
+    if (next < this.minTemp || next > this.maxTemp) return;
+    if (this.currentMode === HvacMode.HEAT_COOL && next > this.coolTo - this.minDeadband) {
       return;
     }
     this.heatTo = next;
@@ -372,8 +381,8 @@ export class PresetDialog extends LitElement {
 
   private stepCool(delta: number) {
     const next = this.coolTo + delta;
-    if (next > this.maxTemp) return;
-    if (this.currentMode === 'heat_cool' && next < this.heatTo + this.minDeadband) {
+    if (next < this.minTemp || next > this.maxTemp) return;
+    if (this.currentMode === HvacMode.HEAT_COOL && next < this.heatTo + this.minDeadband) {
       return;
     }
     this.coolTo = next;

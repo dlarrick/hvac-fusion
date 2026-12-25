@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_ACTION,
     ATTR_HVAC_MODE,
     ATTR_PRESET_MODE,
     ATTR_TARGET_TEMP_HIGH,
@@ -24,12 +25,13 @@ from homeassistant.const import (
     CONF_ID,
     CONF_NAME,
     CONF_UNIQUE_ID,
+    STATE_OFF,
+    STATE_ON,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
-from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util import dt as dt_util
 from hvac_crossover import (
     ComfortRange,
@@ -39,9 +41,9 @@ from hvac_crossover import (
     SpaceCondition,
     SpaceDirective,
     SystemPhase,
+    serialize_dataclass,
 )
 
-from . import get_manager
 from .const import (
     CONF_EMITTERS,
     CONF_PRESETS,
@@ -54,34 +56,15 @@ from .const import (
     DOMAIN,
     MAX_COMFORT_BOOST_LIMIT_F,
     PRESET_MANUAL,
+    ComfortBoostFeeling,
+    EmitterConfigType,
+    as_utc,
+    parse_finite_float,
 )
 from .sensor_synthesis import SpaceTempSynthesis
+from .services import parse_rapid_recovery_duration
 
 _LOGGER = logging.getLogger(__name__)
-
-
-async def async_setup_platform(
-    hass: HomeAssistant,
-    config: ConfigType,
-    async_add_entities: AddEntitiesCallback,
-    discovery_info: DiscoveryInfoType | None = None,
-) -> None:
-    """Set up the climate entities from discovery."""
-    if discovery_info is None or DOMAIN not in hass.data:
-        return
-
-    manager = get_manager(hass)
-    if not manager:
-        return
-    entities = []
-
-    spaces_conf = getattr(manager, "spaces_config", manager.conf.get(CONF_SPACES, []))
-    for s_conf in spaces_conf:
-        entity = HvacFusionSpaceClimate(manager, s_conf)
-        manager.register_space_entity(s_conf[CONF_ID], entity)
-        entities.append(entity)
-
-    async_add_entities(entities)
 
 
 async def async_setup_entry(
@@ -120,16 +103,7 @@ class ComfortBoostExtraStoredData(ExtraStoredData):
 
     def as_dict(self) -> dict[str, Any]:
         """Return a dict representation of the stored data."""
-        return {
-            "start_time": self.start_time,
-            "end_time": self.end_time,
-            "delta_f": self.delta_f,
-            "duration_minutes": self.duration_minutes,
-            "decay": self.decay,
-            "rapid_recovery_active": self.rapid_recovery_active,
-            "rapid_recovery_end_time": self.rapid_recovery_end_time,
-            "rapid_recovery_until_satisfied": self.rapid_recovery_until_satisfied,
-        }
+        return serialize_dataclass(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ComfortBoostExtraStoredData:
@@ -163,7 +137,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
 
         emitters = space_conf.get(CONF_EMITTERS)
         self._supports_cooling = not emitters or any(
-            e.get(CONF_TYPE) == "mini_split" for e in emitters
+            e.get(CONF_TYPE) == EmitterConfigType.MINI_SPLIT.value for e in emitters
         )
         if self._supports_cooling:
             self._attr_hvac_modes = [
@@ -237,36 +211,14 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             if last_state.state in self._attr_hvac_modes:
                 self._attr_hvac_mode = HVACMode(last_state.state)
 
-            if (
-                ATTR_TARGET_TEMP_LOW in last_state.attributes
-                and last_state.attributes[ATTR_TARGET_TEMP_LOW] is not None
+            for attr_key, target_attr in (
+                (ATTR_TARGET_TEMP_LOW, "_target_temp_low"),
+                (ATTR_TARGET_TEMP_HIGH, "_target_temp_high"),
+                (ATTR_TEMPERATURE, "_target_temp"),
             ):
-                try:
-                    self._target_temp_low = float(
-                        last_state.attributes[ATTR_TARGET_TEMP_LOW]
-                    )
-                except (ValueError, TypeError):
-                    pass
-
-            if (
-                ATTR_TARGET_TEMP_HIGH in last_state.attributes
-                and last_state.attributes[ATTR_TARGET_TEMP_HIGH] is not None
-            ):
-                try:
-                    self._target_temp_high = float(
-                        last_state.attributes[ATTR_TARGET_TEMP_HIGH]
-                    )
-                except (ValueError, TypeError):
-                    pass
-
-            if (
-                ATTR_TEMPERATURE in last_state.attributes
-                and last_state.attributes[ATTR_TEMPERATURE] is not None
-            ):
-                try:
-                    self._target_temp = float(last_state.attributes[ATTR_TEMPERATURE])
-                except (ValueError, TypeError):
-                    pass
+                parsed = parse_finite_float(last_state.attributes.get(attr_key))
+                if parsed is not None:
+                    setattr(self, target_attr, parsed)
 
             # Restore comfort boost from extra_restore_state_data (or fallback to last_state)
             last_start = None
@@ -288,14 +240,16 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
                     rr_until = bool(
                         data_dict.get("rapid_recovery_until_satisfied", True)
                     )
-                    now = dt_util.utcnow()
+                    now = as_utc(dt_util.utcnow())
                     if rr_end_raw:
                         try:
                             rr_end_dt = dt_util.parse_datetime(rr_end_raw)
-                            if rr_end_dt and now < rr_end_dt:
-                                self._rapid_recovery_active = True
-                                self._rapid_recovery_end_time = rr_end_dt
-                                self._rapid_recovery_until_satisfied = rr_until
+                            if rr_end_dt is not None:
+                                rr_end_utc = as_utc(rr_end_dt)
+                                if now < rr_end_utc:
+                                    self._rapid_recovery_active = True
+                                    self._rapid_recovery_end_time = rr_end_utc
+                                    self._rapid_recovery_until_satisfied = rr_until
                         except (ValueError, TypeError) as err:
                             _LOGGER.warning(
                                 "Could not restore rapid recovery for %s: %s",
@@ -325,13 +279,16 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
                 try:
                     start_dt = dt_util.parse_datetime(last_start)
                     end_dt = dt_util.parse_datetime(last_end)
-                    now = dt_util.utcnow()
-                    if start_dt and end_dt and start_dt <= now < end_dt:
-                        self._boost_start_time = start_dt
-                        self._boost_end_time = end_dt
-                        self._boost_delta_f = delta_f
-                        self._boost_duration_minutes = duration_minutes
-                        self._boost_decay = decay
+                    now = as_utc(dt_util.utcnow())
+                    if start_dt is not None and end_dt is not None:
+                        start_utc = as_utc(start_dt)
+                        end_utc = as_utc(end_dt)
+                        if start_utc <= now < end_utc:
+                            self._boost_start_time = start_utc
+                            self._boost_end_time = end_utc
+                            self._boost_delta_f = delta_f
+                            self._boost_duration_minutes = duration_minutes
+                            self._boost_decay = decay
                 except Exception as err:
                     _LOGGER.warning(
                         "Could not restore comfort boost for %s: %s",
@@ -388,12 +345,25 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         now = dt_util.utcnow()
         return self._boost_start_time <= now < self._boost_end_time
 
+    def _clear_rapid_recovery_state(self) -> bool:
+        """Reset rapid recovery flags; return True if any state was cleared."""
+        was_set = (
+            self._rapid_recovery_active or self._rapid_recovery_end_time is not None
+        )
+        self._rapid_recovery_active = False
+        self._rapid_recovery_end_time = None
+        return was_set
+
     @property
     def boost_feeling(self) -> str | None:
         """Returns 'too_cold' (warmer), 'too_hot' (cooler), or None if inactive."""
         if not self.boost_active:
             return None
-        return "too_cold" if self._boost_delta_f > 0 else "too_hot"
+        return (
+            ComfortBoostFeeling.TOO_COLD.value
+            if self._boost_delta_f > 0
+            else ComfortBoostFeeling.TOO_HOT.value
+        )
 
     @property
     def boost_remaining_minutes(self) -> int:
@@ -546,7 +516,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
                 continue
             state = self._manager.hass.states.get(entity_id)
             if state:
-                sub_action = state.attributes.get("hvac_action")
+                sub_action = state.attributes.get(ATTR_HVAC_ACTION)
                 if sub_action:
                     actions.append(str(sub_action).lower())
 
@@ -770,29 +740,29 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             return
 
         state = self._manager.hass.states.get(sched_id)
-        if not state or state.state == "off":
+        if not state or state.state == STATE_OFF:
             # Schedule has an unconfigured gap -> space is turned OFF
             self._attr_hvac_mode = HVACMode.OFF
-            self._rapid_recovery_active = False
-            self._rapid_recovery_end_time = None
+            self._clear_rapid_recovery_state()
             self.async_write_ha_state()
             return
 
-        if state.state == "on":
+        if state.state == STATE_ON:
             data_dict = state.attributes.get("data")
             if not isinstance(data_dict, dict):
                 data_dict = state.attributes
 
             mode_str = str(
-                data_dict.get("hvac_mode") or data_dict.get("mode", "heat_cool")
+                data_dict.get("hvac_mode")
+                or data_dict.get("mode", HVACMode.HEAT_COOL.value)
             ).lower()
-            if mode_str == "heat":
+            if mode_str == HVACMode.HEAT.value:
                 self._attr_hvac_mode = HVACMode.HEAT
-            elif mode_str == "cool":
+            elif mode_str == HVACMode.COOL.value:
                 self._attr_hvac_mode = (
                     HVACMode.COOL if self._supports_cooling else HVACMode.OFF
                 )
-            elif mode_str == "off":
+            elif mode_str == HVACMode.OFF.value:
                 self._attr_hvac_mode = HVACMode.OFF
             else:
                 self._attr_hvac_mode = (
@@ -800,8 +770,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
                 )
 
             if self._attr_hvac_mode in (HVACMode.OFF, HVACMode.COOL):
-                self._rapid_recovery_active = False
-                self._rapid_recovery_end_time = None
+                self._clear_rapid_recovery_state()
 
             heat_to = (
                 data_dict.get("heat_to")
@@ -951,8 +920,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         if ATTR_HVAC_MODE in kwargs:
             self._attr_hvac_mode = kwargs[ATTR_HVAC_MODE]
             if self._attr_hvac_mode in (HVACMode.OFF, HVACMode.COOL):
-                self._rapid_recovery_active = False
-                self._rapid_recovery_end_time = None
+                self._clear_rapid_recovery_state()
 
         self.async_write_ha_state()
         await self._manager.async_evaluate()
@@ -962,8 +930,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         self._attr_preset_mode = PRESET_MANUAL
         self._attr_hvac_mode = hvac_mode
         if hvac_mode in (HVACMode.OFF, HVACMode.COOL):
-            self._rapid_recovery_active = False
-            self._rapid_recovery_end_time = None
+            self._clear_rapid_recovery_state()
         self.async_write_ha_state()
         await self._manager.async_evaluate()
 
@@ -975,7 +942,9 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         decay: bool = True,
     ) -> None:
         """Apply temporary comfort boost with stacking up to ±max_comfort_boost_f."""
-        sign = 1.0 if str(feeling).lower() == "too_cold" else -1.0
+        sign = (
+            1.0 if str(feeling).lower() == ComfortBoostFeeling.TOO_COLD.value else -1.0
+        )
         requested_delta = abs(float(delta_f)) * sign
 
         # Option B: Add onto currently remaining offset (stacking)
@@ -1023,12 +992,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         unchanged while requesting all viable heating producers until satisfied or timeout.
         """
         if not enabled:
-            was_set = (
-                self._rapid_recovery_active or self._rapid_recovery_end_time is not None
-            )
-            self._rapid_recovery_active = False
-            self._rapid_recovery_end_time = None
-            if not was_set:
+            if not self._clear_rapid_recovery_state():
                 return
             self.async_write_ha_state()
             if trigger_evaluate:
@@ -1038,11 +1002,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         # Do not activate heating rapid recovery when space is OFF or COOL
         heat_to, _ = self.get_comfort_bounds()
         if heat_to is None:
-            was_set = (
-                self._rapid_recovery_active or self._rapid_recovery_end_time is not None
-            )
-            self._rapid_recovery_active = False
-            self._rapid_recovery_end_time = None
+            was_set = self._clear_rapid_recovery_state()
             _LOGGER.debug(
                 "Ignoring rapid_recovery enable on %s while hvac_mode=%s",
                 self._attr_name,
@@ -1054,29 +1014,9 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
 
         now = dt_util.utcnow()
         until_sat = bool(until_satisfied)
-        parsed_dur: int | None = None
-        if duration_minutes is not None:
-            if isinstance(duration_minutes, bool):
-                _LOGGER.warning(
-                    "Invalid boolean rapid_recovery duration_minutes %r for %s; using default %d min",
-                    duration_minutes,
-                    self._attr_name,
-                    DEFAULT_RAPID_RECOVERY_DURATION_MINUTES,
-                )
-                parsed_dur = DEFAULT_RAPID_RECOVERY_DURATION_MINUTES
-            else:
-                try:
-                    parsed_dur = int(float(duration_minutes))
-                except (ValueError, TypeError):
-                    _LOGGER.warning(
-                        "Invalid rapid_recovery duration_minutes %r for %s; using default %d min",
-                        duration_minutes,
-                        self._attr_name,
-                        DEFAULT_RAPID_RECOVERY_DURATION_MINUTES,
-                    )
-                    parsed_dur = DEFAULT_RAPID_RECOVERY_DURATION_MINUTES
-            if parsed_dur < 0:
-                parsed_dur = DEFAULT_RAPID_RECOVERY_DURATION_MINUTES
+        parsed_dur = parse_rapid_recovery_duration(duration_minutes)
+        if parsed_dur is not None and parsed_dur < 0:
+            parsed_dur = DEFAULT_RAPID_RECOVERY_DURATION_MINUTES
 
         # Prevent unbounded permanent rapid recovery when until_satisfied is False
         if not until_sat and (parsed_dur is None or parsed_dur == 0):

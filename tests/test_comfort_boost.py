@@ -1,9 +1,13 @@
 """Tests for HVAC Fusion space comfort boost service and decay dynamics."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components.climate import HVACMode
+from homeassistant.const import CONF_ID, CONF_NAME
+from homeassistant.core import HomeAssistant, State
+
 from custom_components.hvac_fusion import DOMAIN, HvacFusionManager
 from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
 from custom_components.hvac_fusion.const import (
@@ -11,19 +15,6 @@ from custom_components.hvac_fusion.const import (
     DEFAULT_COOL_TO,
     DEFAULT_HEAT_TO,
 )
-from homeassistant.components.climate import HVACMode
-from homeassistant.const import CONF_ID, CONF_NAME
-from homeassistant.core import HomeAssistant, State
-
-
-@pytest.fixture
-def mock_hass():
-    """Create a mock HomeAssistant instance."""
-    hass = MagicMock(spec=HomeAssistant)
-    hass.states = MagicMock()
-    hass.services = MagicMock()
-    hass.services.async_call = AsyncMock()
-    return hass
 
 
 @pytest.fixture
@@ -56,7 +47,7 @@ def space_climate(mock_manager):
 @pytest.mark.asyncio
 async def test_comfort_boost_basic(space_climate):
     """Test applying a basic too_cold comfort boost."""
-    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
     with patch("homeassistant.util.dt.utcnow", return_value=now):
         await space_climate.async_comfort_boost(
             feeling="too_cold", delta_f=2.0, duration_minutes=120, decay=True
@@ -93,7 +84,7 @@ async def test_comfort_boost_basic(space_climate):
 @pytest.mark.asyncio
 async def test_comfort_boost_linear_decay(space_climate):
     """Test linear decay of comfort boost over time."""
-    start_time = datetime(2026, 11, 10, 20, 0, 0, tzinfo=timezone.utc)
+    start_time = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
 
     with patch("homeassistant.util.dt.utcnow", return_value=start_time):
         await space_climate.async_comfort_boost(
@@ -131,7 +122,7 @@ async def test_comfort_boost_linear_decay(space_climate):
 @pytest.mark.asyncio
 async def test_comfort_boost_no_decay(space_climate):
     """Test step hold when decay=False."""
-    start_time = datetime(2026, 11, 10, 20, 0, 0, tzinfo=timezone.utc)
+    start_time = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
 
     with patch("homeassistant.util.dt.utcnow", return_value=start_time):
         await space_climate.async_comfort_boost(
@@ -155,7 +146,7 @@ async def test_comfort_boost_no_decay(space_climate):
 @pytest.mark.asyncio
 async def test_comfort_boost_stacking_and_cap(space_climate):
     """Test Option B repeated presses pile up with a ±5.0°F hard cap."""
-    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
 
     with patch("homeassistant.util.dt.utcnow", return_value=now):
         # 1st press: +2.0°F
@@ -183,7 +174,7 @@ async def test_comfort_boost_stacking_and_cap(space_climate):
 @pytest.mark.asyncio
 async def test_clear_comfort_boost(space_climate):
     """Test explicitly clearing an active comfort boost."""
-    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
 
     with patch("homeassistant.util.dt.utcnow", return_value=now):
         await space_climate.async_comfort_boost(feeling="too_cold", delta_f=2.0)
@@ -199,7 +190,7 @@ async def test_clear_comfort_boost(space_climate):
 @pytest.mark.asyncio
 async def test_comfort_boost_preserved_across_preset_transition(space_climate):
     """Test that comfort boost stays active and offsets new baseline when presets change."""
-    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
 
     with patch("homeassistant.util.dt.utcnow", return_value=now):
         await space_climate.async_comfort_boost(feeling="too_cold", delta_f=2.0)
@@ -219,7 +210,7 @@ async def test_comfort_boost_survives_ha_restart_active(mock_manager):
     """Test that an active comfort boost successfully resumes at the decayed point across a restart."""
     from custom_components.hvac_fusion.climate import ComfortBoostExtraStoredData
 
-    start_time = datetime(2026, 11, 10, 20, 0, 0, tzinfo=timezone.utc)
+    start_time = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
     end_time = start_time + timedelta(minutes=120)
 
     extra_data = ComfortBoostExtraStoredData(
@@ -266,7 +257,7 @@ async def test_comfort_boost_survives_ha_restart_expired(mock_manager):
     """Test that an expired boost from a previous run cleanly initializes to inactive."""
     from custom_components.hvac_fusion.climate import ComfortBoostExtraStoredData
 
-    start_time = datetime(2026, 11, 10, 20, 0, 0, tzinfo=timezone.utc)
+    start_time = datetime(2026, 11, 10, 20, 0, 0, tzinfo=UTC)
     end_time = start_time + timedelta(minutes=120)
 
     extra_data = ComfortBoostExtraStoredData(

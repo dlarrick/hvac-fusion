@@ -25,7 +25,13 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import Optional, section
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
-from hvac_crossover import BoilerResetMode
+from hvac_crossover import (
+    BoilerResetMode,
+    EmitterType,
+    FuelType,
+    ProducerType,
+    SharedBoilerRole,
+)
 
 from .const import (
     CONF_CEILING_HEIGHT,
@@ -85,10 +91,12 @@ from .const import (
     DEFAULT_THERMAL_MASS,
     DOMAIN,
     MAX_COMFORT_BOOST_LIMIT_F,
+    EmitterConfigType,
 )
 from .profile_store import (
     async_fetch_remote_index,
     async_list_custom_profiles,
+    map_producer_category,
     normalize_profile_id,
 )
 
@@ -173,21 +181,26 @@ _OCCUPANCY_ENTITY_FILTERS: list[selector.EntityFilterSelectorConfig] = [
     ),
 ]
 
+_HEAT_PUMP_CONFIG_TYPE = "heat_pump"
+
 _PROD_TYPE_OPTIONS: list[selector.SelectOptionDict] = [
-    {"value": "heat_pump", "label": "Heat Pump / Mini-Split"},
-    {"value": "modulating_boiler", "label": "Modulating Condensing Boiler"},
+    {"value": _HEAT_PUMP_CONFIG_TYPE, "label": "Heat Pump / Mini-Split"},
     {
-        "value": "atmospheric_boiler",
+        "value": ProducerType.MODULATING_BOILER.value,
+        "label": "Modulating Condensing Boiler",
+    },
+    {
+        "value": ProducerType.ATMOSPHERIC_BOILER.value,
         "label": "Standard Atmospheric Boiler (Cast Iron)",
     },
-    {"value": "steam_boiler", "label": "Steam Boiler"},
-    {"value": "furnace", "label": "Warm-Air Furnace"},
+    {"value": ProducerType.STEAM_BOILER.value, "label": "Steam Boiler"},
+    {"value": ProducerType.FURNACE.value, "label": "Warm-Air Furnace"},
 ]
 
 _FUEL_OPTIONS: list[selector.SelectOptionDict] = [
-    {"value": "natural_gas", "label": "Natural Gas"},
-    {"value": "propane", "label": "Propane"},
-    {"value": "oil", "label": "Heating Oil (#2)"},
+    {"value": FuelType.NATURAL_GAS.value, "label": "Natural Gas"},
+    {"value": FuelType.PROPANE.value, "label": "Propane"},
+    {"value": FuelType.OIL.value, "label": "Heating Oil (#2)"},
 ]
 
 _RESET_MODE_OPTIONS: list[selector.SelectOptionDict] = [
@@ -201,55 +214,84 @@ _RESET_MODE_OPTIONS: list[selector.SelectOptionDict] = [
 ]
 
 _SHARED_BOILER_ROLE_OPTIONS: list[selector.SelectOptionDict] = [
-    {"value": "independent", "label": "Independent (Dedicated or non-shared zone)"},
-    {"value": "primary", "label": "Primary (Drives the shared boiler loop)"},
-    {"value": "secondary", "label": "Secondary (Passively follows shared boiler loop)"},
+    {
+        "value": SharedBoilerRole.INDEPENDENT.value,
+        "label": "Independent (Dedicated or non-shared zone)",
+    },
+    {
+        "value": SharedBoilerRole.PRIMARY.value,
+        "label": "Primary (Drives the shared boiler loop)",
+    },
+    {
+        "value": SharedBoilerRole.SECONDARY.value,
+        "label": "Secondary (Passively follows shared boiler loop)",
+    },
 ]
 
 _EMITTER_TYPE_OPTIONS: list[selector.SelectOptionDict] = [
-    {"value": "mini_split", "label": "Mini-Split Head"},
-    {"value": "hydronic", "label": "Hydronic Emitter"},
-    {"value": "furnace", "label": "Warm-Air Furnace Register"},
+    {"value": EmitterConfigType.MINI_SPLIT.value, "label": "Mini-Split Head"},
+    {"value": EmitterConfigType.HYDRONIC.value, "label": "Hydronic Emitter"},
+    {"value": EmitterConfigType.FURNACE.value, "label": "Warm-Air Furnace Register"},
 ]
 
 _HYDRONIC_TYPE_OPTIONS: list[selector.SelectOptionDict] = [
-    {"value": "fin_tube_baseboard", "label": "Fin-Tube Baseboard"},
-    {"value": "cast_iron_radiator", "label": "Cast-Iron Radiator"},
-    {"value": "in_floor_radiant", "label": "Radiant Floor"},
-    {"value": "kickspace", "label": "Kickspace Fan-Coil"},
-    {"value": "hydro_air", "label": "Hydro-Air (Hydronic Air Handler)"},
+    {"value": EmitterType.FIN_TUBE_BASEBOARD.value, "label": "Fin-Tube Baseboard"},
+    {"value": EmitterType.CAST_IRON_RADIATOR.value, "label": "Cast-Iron Radiator"},
+    {"value": EmitterType.IN_FLOOR_RADIANT.value, "label": "Radiant Floor"},
+    {"value": EmitterType.KICKSPACE.value, "label": "Kickspace Fan-Coil"},
+    {
+        "value": EmitterType.HYDRO_AIR.value,
+        "label": "Hydro-Air (Hydronic Air Handler)",
+    },
 ]
 
 _FOSSIL_PRODUCER_TYPES = (
     "boiler",
-    "modulating_boiler",
-    "atmospheric_boiler",
-    "steam_boiler",
-    "furnace",
+    ProducerType.MODULATING_BOILER.value,
+    ProducerType.ATMOSPHERIC_BOILER.value,
+    ProducerType.STEAM_BOILER.value,
+    ProducerType.FURNACE.value,
 )
 _BOILER_PRODUCER_TYPES = (
     "boiler",
-    "modulating_boiler",
-    "atmospheric_boiler",
-    "steam_boiler",
+    ProducerType.MODULATING_BOILER.value,
+    ProducerType.ATMOSPHERIC_BOILER.value,
+    ProducerType.STEAM_BOILER.value,
 )
-_HP_PRODUCER_TYPES = ("heat_pump", "inverter_heat_pump")
-_MOD_BOILER_PRODUCER_TYPES = ("boiler", "modulating_boiler")
+_HP_PRODUCER_TYPES = (_HEAT_PUMP_CONFIG_TYPE, ProducerType.INVERTER_HEAT_PUMP.value)
+_MOD_BOILER_PRODUCER_TYPES = ("boiler", ProducerType.MODULATING_BOILER.value)
+_DIRECT_FOSSIL_PRODUCER_TYPES = (
+    ProducerType.ATMOSPHERIC_BOILER.value,
+    ProducerType.STEAM_BOILER.value,
+    ProducerType.FURNACE.value,
+)
 
 _PRODUCER_PROFILE_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("heat_pump", "heat_pump_profile", "generic/cold_climate_heat_pump.json"),
     (
-        "modulating_boiler",
+        _HEAT_PUMP_CONFIG_TYPE,
+        "heat_pump_profile",
+        "generic/cold_climate_heat_pump.json",
+    ),
+    (
+        ProducerType.MODULATING_BOILER.value,
         "modulating_boiler_profile",
         "generic/modulating_condensing_boiler.json",
     ),
     (
-        "atmospheric_boiler",
+        ProducerType.ATMOSPHERIC_BOILER.value,
         "atmospheric_boiler_profile",
         "generic/atmospheric_cast_iron_boiler_gas.json",
     ),
-    ("steam_boiler", "steam_boiler_profile", "generic/steam_boiler_gas.json"),
-    ("furnace", "furnace_profile", "generic/furnace_gas_standard.json"),
+    (
+        ProducerType.STEAM_BOILER.value,
+        "steam_boiler_profile",
+        "generic/steam_boiler_gas.json",
+    ),
+    (
+        ProducerType.FURNACE.value,
+        "furnace_profile",
+        "generic/furnace_gas_standard.json",
+    ),
 )
 
 _TARIFF_SECTIONS: tuple[tuple[str, str, str, float], ...] = (
@@ -276,12 +318,18 @@ _BOILER_ADV_KEYS: tuple[str, ...] = (
 )
 
 _CATEGORY_MATCHERS: dict[str, tuple[str, ...]] = {
-    "heat_pump": ("heat_pump",),
-    "modulating_boiler": ("modulating_boiler", "boiler"),
-    "atmospheric_boiler": ("atmospheric_boiler",),
-    "steam_boiler": ("steam_boiler", "atmospheric_boiler"),
-    "furnace": ("furnace",),
-    "boiler": ("boiler", "modulating_boiler", "atmospheric_boiler", "steam_boiler"),
+    _HEAT_PUMP_CONFIG_TYPE: (_HEAT_PUMP_CONFIG_TYPE,),
+    ProducerType.MODULATING_BOILER.value: (
+        ProducerType.MODULATING_BOILER.value,
+        "boiler",
+    ),
+    ProducerType.ATMOSPHERIC_BOILER.value: (ProducerType.ATMOSPHERIC_BOILER.value,),
+    ProducerType.STEAM_BOILER.value: (
+        ProducerType.STEAM_BOILER.value,
+        ProducerType.ATMOSPHERIC_BOILER.value,
+    ),
+    ProducerType.FURNACE.value: (ProducerType.FURNACE.value,),
+    "boiler": _BOILER_PRODUCER_TYPES,
 }
 
 _PROFILES_CACHE: list[dict[str, Any]] | None = None
@@ -329,18 +377,7 @@ def _scan_profiles_sync() -> list[dict[str, Any]]:
                 try:
                     with open(full_path, encoding="utf-8") as fp:
                         data = json.load(fp)
-                    raw_type = data.get("producer_type", "")
-                    if "heat_pump" in raw_type:
-                        category = "heat_pump"
-                    elif raw_type in (
-                        "modulating_boiler",
-                        "atmospheric_boiler",
-                        "steam_boiler",
-                        "furnace",
-                    ):
-                        category = raw_type
-                    else:
-                        category = "boiler"
+                    category = map_producer_category(str(data.get("producer_type", "")))
                     make, model, series = (
                         data.get("make"),
                         data.get("model"),
@@ -418,16 +455,6 @@ async def async_get_available_producer_profiles(
             seen.add(norm_id)
             merged.append(p)
     return _filter_profiles(merged, category)
-
-
-def get_available_producer_profiles(
-    category: str | None = None,
-) -> list[dict[str, str]]:
-    """Return available producer profile choices."""
-    global _PROFILES_CACHE
-    if _PROFILES_CACHE is None:
-        _PROFILES_CACHE = _scan_profiles_sync()
-    return _filter_profiles(_PROFILES_CACHE, category)
 
 
 def _normalize_bounded_score(raw: Any, lo: float, hi: float) -> int | float:
@@ -527,7 +554,7 @@ def _extract_producer_profile(p_type: str, user_input: dict[str, Any]) -> str | 
             or user_input.get("boiler_profile")
             or user_input.get(CONF_PROFILE)
         )
-    elif p_type in ("atmospheric_boiler", "steam_boiler", "furnace"):
+    elif p_type in _DIRECT_FOSSIL_PRODUCER_TYPES:
         profile = user_input.get(f"{p_type}_profile") or user_input.get(CONF_PROFILE)
     else:
         profile = user_input.get(CONF_PROFILE)
@@ -537,12 +564,12 @@ def _extract_producer_profile(p_type: str, user_input: dict[str, Any]) -> str | 
 def _normalize_producer_type(raw_type: str) -> str:
     """Normalize legacy producer type strings to canonical Options Flow values."""
     if raw_type in _HP_PRODUCER_TYPES:
-        return "heat_pump"
+        return _HEAT_PUMP_CONFIG_TYPE
     if raw_type in _MOD_BOILER_PRODUCER_TYPES:
-        return "modulating_boiler"
-    if raw_type in ("atmospheric_boiler", "steam_boiler", "furnace"):
+        return ProducerType.MODULATING_BOILER.value
+    if raw_type in _DIRECT_FOSSIL_PRODUCER_TYPES:
         return raw_type
-    return "modulating_boiler"
+    return ProducerType.MODULATING_BOILER.value
 
 
 def _build_emitter_producer_options(
@@ -566,10 +593,14 @@ def _build_emitter_producer_options(
     furnace_opts = [
         {"value": p_id, "label": f"{p_conf.get(CONF_NAME, p_id)} ({p_id})"}
         for p_id, p_conf in producers.items()
-        if p_conf.get(CONF_TYPE) == "furnace"
+        if p_conf.get(CONF_TYPE) == ProducerType.FURNACE.value
     ]
     has_hp = bool(hp_opts)
-    default_type = "hydronic" if (not has_hp and boiler_opts) else "mini_split"
+    default_type = (
+        EmitterConfigType.HYDRONIC.value
+        if (not has_hp and boiler_opts)
+        else EmitterConfigType.MINI_SPLIT.value
+    )
     return (
         hp_opts or all_opts,
         boiler_opts or all_opts,
@@ -586,11 +617,11 @@ def _extract_emitter_producer(
     default_furnace: str | None = None,
 ) -> str | None:
     """Resolve the bound producer ID from emitter form input by emitter type."""
-    if emitter_type == "mini_split":
+    if emitter_type == EmitterConfigType.MINI_SPLIT.value:
         return user_input.get("hp_emitter_producer") or user_input.get(
             CONF_PRODUCER, default_hp
         )
-    if emitter_type == "furnace":
+    if emitter_type == EmitterConfigType.FURNACE.value:
         return user_input.get("furnace_emitter_producer") or user_input.get(
             CONF_PRODUCER, default_furnace
         )
@@ -697,6 +728,35 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             for p in self._options.get(CONF_PRODUCERS, {}).values()
         )
 
+    def _show_list_menu(
+        self,
+        *,
+        step_id: str,
+        field_name: str,
+        add_label: str,
+        items: list[dict[str, str]],
+        back_label: str,
+        default_action: str,
+        description_placeholders: dict[str, str] | None = None,
+    ) -> config_entries.ConfigFlowResult:
+        """Render a uniform Add / Items... / Back list-selection menu form."""
+        options = [
+            {"value": "add", "label": add_label},
+            *items,
+            {"value": "back", "label": back_label},
+        ]
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(field_name, default=default_action): _list_select(
+                        options
+                    )
+                }
+            ),
+            description_placeholders=description_placeholders,
+        )
+
     # ------------------------------------------------------------------
     # Main Menu, Environmental Sensors & Policies/Tariffs
     # ------------------------------------------------------------------
@@ -727,13 +787,12 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
     ) -> config_entries.ConfigFlowResult:
         """Configure environmental sensors."""
         if user_input is not None:
-            env_sec = user_input.get("environment_section") or user_input
-            primary_out = env_sec[CONF_OUTDOOR_TEMPERATURE_ENTITY]
+            primary_out = user_input[CONF_OUTDOOR_TEMPERATURE_ENTITY]
             self._options[CONF_OUTDOOR_TEMPERATURE_ENTITY] = primary_out
             fallbacks = [
                 str(eid).strip()
                 for eid in (
-                    env_sec.get(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES) or []
+                    user_input.get(CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES) or []
                 )
                 if eid and str(eid).strip() != primary_out
             ]
@@ -1032,28 +1091,18 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             return await self.async_step_producer_edit()
 
         producers = self._options.setdefault(CONF_PRODUCERS, {})
-        options = [{"value": "add", "label": "+ Add a new producer"}]
-        options.extend(
+        items = [
             {"value": p_id, "label": f"{p_conf.get(CONF_NAME, p_id)} ({p_id})"}
             for p_id, p_conf in producers.items()
-        )
-        options.append({"value": "back", "label": "Back to Main Menu"})
-        return self.async_show_form(
+        ]
+        return self._show_list_menu(
             step_id="producers_menu",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        "producer_action", default=default_action
-                    ): _list_select(options)
-                }
-            ),
+            field_name="producer_action",
+            add_label="+ Add a new producer",
+            items=items,
+            back_label="Back to Main Menu",
+            default_action=default_action,
         )
-
-    async def async_step_producer_manage(
-        self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
-        """Redirect directly to producer edit."""
-        return await self.async_step_producer_edit(user_input)
 
     async def async_step_producer_add(
         self, user_input: dict[str, Any] | None = None
@@ -1196,12 +1245,6 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             description_placeholders={"producer_name": p_conf.get(CONF_NAME, p_id)},
         )
 
-    async def async_step_producer_delete(
-        self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
-        """Redirect delete to producer edit."""
-        return await self.async_step_producer_edit(user_input)
-
     # ------------------------------------------------------------------
     # Spaces CRUD
     # ------------------------------------------------------------------
@@ -1310,24 +1353,20 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             return await self.async_step_space_manage()
 
         spaces = self._options.setdefault(CONF_SPACES, [])
-        options = [{"value": "add", "label": "+ Add a new space"}]
-        options.extend(
+        items = [
             {
                 "value": s.get(CONF_ID, ""),
                 "label": f"{s.get(CONF_NAME, s.get(CONF_ID, ''))} ({s.get(CONF_ID, '')})",
             }
             for s in spaces
-        )
-        options.append({"value": "back", "label": "Back to Main Menu"})
-        return self.async_show_form(
+        ]
+        return self._show_list_menu(
             step_id="spaces_menu",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("space_action", default=default_action): _list_select(
-                        options
-                    )
-                }
-            ),
+            field_name="space_action",
+            add_label="+ Add a new space",
+            items=items,
+            back_label="Back to Main Menu",
+            default_action=default_action,
         )
 
     async def async_step_space_manage(
@@ -1680,29 +1719,19 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             return await self.async_step_preset_edit()
 
         presets = space.setdefault(CONF_PRESETS, {})
-        options = [{"value": "add", "label": "+ Add a schedule preset"}]
-        options.extend(
+        items = [
             {"value": p_name, "label": f"{p_name} ({sched_entity})"}
             for p_name, sched_entity in presets.items()
-        )
-        options.append({"value": "back", "label": f"Back to {s_name}"})
-        return self.async_show_form(
+        ]
+        return self._show_list_menu(
             step_id="presets_menu",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("preset_action", default=default_action): _list_select(
-                        options
-                    )
-                }
-            ),
+            field_name="preset_action",
+            add_label="+ Add a schedule preset",
+            items=items,
+            back_label=f"Back to {s_name}",
+            default_action=default_action,
             description_placeholders={"space_name": s_name},
         )
-
-    async def async_step_preset_manage(
-        self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
-        """Redirect directly to preset edit."""
-        return await self.async_step_preset_edit(user_input)
 
     def _derive_preset_name_from_schedule(
         self, sched_entity: str, custom_name: str | None
@@ -1817,12 +1846,6 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             errors=errors,
             description_placeholders={"preset_name": old_name},
         )
-
-    async def async_step_preset_delete(
-        self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
-        """Redirect delete to preset edit."""
-        return await self.async_step_preset_edit(user_input)
 
     # ------------------------------------------------------------------
     # Emitters CRUD
@@ -1939,7 +1962,7 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             return await self.async_step_emitter_edit()
 
         emitters = space.setdefault(CONF_EMITTERS, [])
-        options = [{"value": "add", "label": "+ Add an emitter"}]
+        items: list[dict[str, str]] = []
         for idx, em in enumerate(emitters):
             e_prod = em.get(CONF_PRODUCER, "")
             target_label = (
@@ -1947,30 +1970,21 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 if em.get(CONF_ENTITY_ID)
                 else f"{e_prod}, advisory-only"
             )
-            options.append(
+            items.append(
                 {
                     "value": str(idx),
                     "label": f"[{idx + 1}] {em.get(CONF_TYPE, 'emitter')} ({target_label})",
                 }
             )
-        options.append({"value": "back", "label": f"Back to {s_name}"})
-        return self.async_show_form(
+        return self._show_list_menu(
             step_id="emitters_menu",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        "emitter_action", default=default_action
-                    ): _list_select(options)
-                }
-            ),
+            field_name="emitter_action",
+            add_label="+ Add an emitter",
+            items=items,
+            back_label=f"Back to {s_name}",
+            default_action=default_action,
             description_placeholders={"space_name": s_name},
         )
-
-    async def async_step_emitter_manage(
-        self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
-        """Redirect directly to emitter edit."""
-        return await self.async_step_emitter_edit(user_input)
 
     async def async_step_emitter_add(
         self, user_input: dict[str, Any] | None = None
@@ -2108,9 +2122,3 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 producers, emitter_data=emitter_data
             ),
         )
-
-    async def async_step_emitter_delete(
-        self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
-        """Redirect delete to emitter edit."""
-        return await self.async_step_emitter_edit(user_input)

@@ -1,11 +1,12 @@
 import { LitElement, html, css, PropertyValues } from 'lit';
-import { customElement, property, state } from 'lit/decorators.js';
+import { property, state } from 'lit/decorators.js';
 import {
   CardConfig,
   DAYS_OF_WEEK,
   DAY_LABELS,
   HAScheduleItem,
   HomeAssistant,
+  HvacMode,
   InternalBlock,
   ScheduleDay
 } from './types';
@@ -18,6 +19,15 @@ import {
   subscribeScheduleUpdates,
   updateHASchedule
 } from './services/ha-schedule';
+import {
+  carveBlockIntoDay,
+  copyBlockToDays,
+  emptyWeekBlocks,
+  formatBlockTooltip,
+  getTodayIndex,
+  resizeBlockInDay,
+  splitBlockInDay
+} from './utils/schedule-geometry';
 import { formatTimeDisplay, snapMinutes } from './utils/time';
 import {
   getCoolColor,
@@ -34,15 +44,8 @@ export class SchedulePresetCard extends LitElement {
   @state() private config!: CardConfig;
   @state() private schedules: HAScheduleItem[] = [];
   @state() private selectedScheduleId = '';
-  @state() private blocksByDay: Record<ScheduleDay, InternalBlock[]> = {
-    monday: [],
-    tuesday: [],
-    wednesday: [],
-    thursday: [],
-    friday: [],
-    saturday: [],
-    sunday: []
-  };
+  @state() private blocksByDay: Record<ScheduleDay, InternalBlock[]> =
+    emptyWeekBlocks<InternalBlock>();
 
   @state() private activeEditingBlock: InternalBlock | null = null;
   @state() private isSaving = false;
@@ -54,6 +57,7 @@ export class SchedulePresetCard extends LitElement {
       : false;
   @state() private isEditMode = false;
   @state() private isForeign = false;
+  @state() private todayIndex = getTodayIndex();
 
   // Interaction tracking for dragging & resizing
   private dragAction: {
@@ -74,6 +78,19 @@ export class SchedulePresetCard extends LitElement {
   private _lastScheduleStatesSig = '';
   private _hasInitialSync = false;
   private _heartbeatTimer?: ReturnType<typeof setInterval>;
+  private _dayRolloverTimer?: ReturnType<typeof setInterval>;
+  private _handleVisibilityChange = () => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      this._checkDayRollover();
+    }
+  };
+
+  private _checkDayRollover() {
+    const current = getTodayIndex();
+    if (current !== this.todayIndex) {
+      this.todayIndex = current;
+    }
+  }
 
   static styles = css`
     :host {
@@ -172,19 +189,6 @@ export class SchedulePresetCard extends LitElement {
       font-weight: normal;
     }
 
-    .non-climate-notice {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.78rem;
-      color: #cbd5e1;
-      background: rgba(100, 116, 139, 0.2);
-      border: 1px solid rgba(148, 163, 184, 0.3);
-      border-radius: 6px;
-      padding: 6px 10px;
-      margin-top: 10px;
-    }
-
     .edit-toggle-btn {
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid rgba(255, 255, 255, 0.12);
@@ -228,12 +232,6 @@ export class SchedulePresetCard extends LitElement {
 
     .timeline-container.editing {
       border-color: rgba(56, 189, 248, 0.45);
-    }
-    .timeline-container.editing .timeline-block {
-      cursor: pointer;
-    }
-    .timeline-container:not(.editing) .timeline-block {
-      cursor: default;
     }
     .timeline-container:not(.editing) .resize-handle {
       display: none;
@@ -608,7 +606,7 @@ export class SchedulePresetCard extends LitElement {
     return document.createElement('schedule-preset-card-editor');
   }
 
-  public static getStubConfig(): Record<string, any> {
+  public static getStubConfig(): Record<string, unknown> {
     return {
       type: 'custom:schedule-preset-card',
       title: 'Climate Schedule',
@@ -620,6 +618,12 @@ export class SchedulePresetCard extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this._checkDayRollover();
+    this._dayRolloverTimer = setInterval(() => this._checkDayRollover(), 60000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this._handleVisibilityChange);
+    }
+
     try {
       const savedCompact = localStorage.getItem('schedule-preset-card-compact');
       if (savedCompact !== null) {
@@ -636,7 +640,7 @@ export class SchedulePresetCard extends LitElement {
     }
 
     // Subscribe to cross-card schedule updates
-    this._unsubscribeSync = subscribeScheduleUpdates((scheduleId) => {
+    this._unsubscribeSync = subscribeScheduleUpdates(() => {
       this.syncFromHass(true);
     });
   }
@@ -651,6 +655,13 @@ export class SchedulePresetCard extends LitElement {
       clearInterval(this._heartbeatTimer);
       this._heartbeatTimer = undefined;
     }
+    if (this._dayRolloverTimer) {
+      clearInterval(this._dayRolloverTimer);
+      this._dayRolloverTimer = undefined;
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this._handleVisibilityChange);
+    }
     if (this.isEditMode) {
       this.sendLockSignal(false);
     }
@@ -662,10 +673,14 @@ export class SchedulePresetCard extends LitElement {
     // Progressive enhancement: only dispatch lock if hvac_fusion integration is installed
     if (!this.hass.services?.hvac_fusion?.[action]) return;
 
-    this.hass.callService('hvac_fusion', action, {
-      schedule_id: this.selectedScheduleId,
-      ...(acquire ? { duration: 300 } : {})
-    });
+    void this.hass
+      .callService('hvac_fusion', action, {
+        schedule_id: this.selectedScheduleId,
+        ...(acquire ? { duration: 300 } : {})
+      })
+      .catch((err) => {
+        console.warn(`[schedule-preset-card] Failed to ${action}:`, err);
+      });
   }
 
   private toggleEditMode() {
@@ -872,7 +887,7 @@ export class SchedulePresetCard extends LitElement {
     const stepSize = this.config.step_size || 15;
     const currentMinute = snapMinutes(ratio * 1440, stepSize);
 
-    const { type, blockId, abuttingBlockId, initialMinute } = this.dragAction;
+    const { type, blockId, abuttingBlockId } = this.dragAction;
     const blockList = this.blocksByDay[day];
 
     if (type === 'create') {
@@ -883,34 +898,26 @@ export class SchedulePresetCard extends LitElement {
     }
 
     const currentBlock = blockList.find((b) => b.id === blockId);
-    if (!currentBlock) return;
+    if (!currentBlock || !blockId) return;
 
     if (type === 'resize-start') {
       const nextStart = Math.min(currentBlock.endMinutes - stepSize, Math.max(0, currentMinute));
       this.dragAction.currentMinute = nextStart;
       if (nextStart !== currentBlock.startMinutes) {
-        currentBlock.startMinutes = nextStart;
-        // Lock-step: adjust abutting predecessor's end time
-        if (abuttingBlockId) {
-          const neighbor = blockList.find((b) => b.id === abuttingBlockId);
-          if (neighbor) {
-            neighbor.endMinutes = nextStart;
-          }
-        }
+        this.blocksByDay = {
+          ...this.blocksByDay,
+          [day]: resizeBlockInDay(blockList, blockId, 'resize-start', nextStart, abuttingBlockId)
+        };
       }
       this.requestUpdate();
     } else if (type === 'resize-end') {
       const nextEnd = Math.max(currentBlock.startMinutes + stepSize, Math.min(1440, currentMinute));
       this.dragAction.currentMinute = nextEnd;
       if (nextEnd !== currentBlock.endMinutes) {
-        currentBlock.endMinutes = nextEnd;
-        // Lock-step: adjust abutting successor's start time
-        if (abuttingBlockId) {
-          const neighbor = blockList.find((b) => b.id === abuttingBlockId);
-          if (neighbor) {
-            neighbor.startMinutes = nextEnd;
-          }
-        }
+        this.blocksByDay = {
+          ...this.blocksByDay,
+          [day]: resizeBlockInDay(blockList, blockId, 'resize-end', nextEnd, abuttingBlockId)
+        };
       }
       this.requestUpdate();
     }
@@ -923,7 +930,6 @@ export class SchedulePresetCard extends LitElement {
 
     if (type === 'create') {
       if (!hasDragged) {
-        // Pure click: check if clicked on an existing block
         const existing = this.blocksByDay[day].find(
           (b) => initialMinute >= b.startMinutes && initialMinute < b.endMinutes
         );
@@ -931,8 +937,6 @@ export class SchedulePresetCard extends LitElement {
         if (existing) {
           this.activeEditingBlock = existing;
         } else {
-          // Click on empty space: create default 1-hour block and open dialog
-          const stepSize = this.config.step_size || 15;
           const newStart = initialMinute;
           const newEnd = Math.min(1440, newStart + 60);
 
@@ -941,24 +945,28 @@ export class SchedulePresetCard extends LitElement {
             day,
             startMinutes: newStart,
             endMinutes: newEnd,
-            hvac_mode: 'heat_cool',
+            hvac_mode: HvacMode.HEAT_COOL,
             heat_to: 68,
             cool_to: 74
           };
 
           this.blocksByDay = {
             ...this.blocksByDay,
-            [day]: [...this.blocksByDay[day], newBlock].sort((a, b) => a.startMinutes - b.startMinutes)
+            [day]: [...this.blocksByDay[day], newBlock].sort(
+              (a, b) => a.startMinutes - b.startMinutes
+            )
           };
           this.activeEditingBlock = newBlock;
         }
       } else {
-        // User dragged to carve a new slice!
         const stepSize = this.config.step_size || 15;
         const curMin = this.dragAction.currentMinute ?? initialMinute;
         const start = Math.min(initialMinute, curMin);
         const end = Math.max(start + stepSize, Math.max(initialMinute, curMin));
-        this.carveAndInsertBlock(day, start, Math.min(1440, end));
+        this.blocksByDay = {
+          ...this.blocksByDay,
+          [day]: carveBlockIntoDay(this.blocksByDay[day], day, start, Math.min(1440, end))
+        };
       }
     }
 
@@ -970,96 +978,13 @@ export class SchedulePresetCard extends LitElement {
     this.saveCurrentSchedule();
   }
 
-  private carveAndInsertBlock(day: ScheduleDay, carveStart: number, carveEnd: number) {
-    const blockList = this.blocksByDay[day];
-    const nextBlocks: InternalBlock[] = [];
-
-    // Find any existing block that is being carved into, to inherit its preset if available
-    const intersected = blockList.find(
-      (b) => b.startMinutes < carveEnd && b.endMinutes > carveStart
-    );
-
-    for (const b of blockList) {
-      // 1. Outside the carved range
-      if (b.endMinutes <= carveStart || b.startMinutes >= carveEnd) {
-        nextBlocks.push(b);
-      }
-      // 2. Envelops the carved range -> split into left and right pieces
-      else if (b.startMinutes < carveStart && b.endMinutes > carveEnd) {
-        nextBlocks.push({
-          ...b,
-          id: `${b.day}_block_${Date.now()}_left`,
-          endMinutes: carveStart
-        });
-        nextBlocks.push({
-          ...b,
-          id: `${b.day}_block_${Date.now()}_right`,
-          startMinutes: carveEnd
-        });
-      }
-      // 3. Overlaps carveStart on left -> truncate end
-      else if (b.startMinutes < carveStart && b.endMinutes > carveStart && b.endMinutes <= carveEnd) {
-        nextBlocks.push({
-          ...b,
-          endMinutes: carveStart
-        });
-      }
-      // 4. Overlaps carveEnd on right -> truncate start
-      else if (b.startMinutes >= carveStart && b.startMinutes < carveEnd && b.endMinutes > carveEnd) {
-        nextBlocks.push({
-          ...b,
-          startMinutes: carveEnd
-        });
-      }
-      // 5. Completely covered -> replaced by the new block
-    }
-
-    // Insert new carved block
-    const newBlock: InternalBlock = {
-      id: `${day}_block_${Date.now()}`,
-      day,
-      startMinutes: carveStart,
-      endMinutes: carveEnd,
-      hvac_mode: intersected?.hvac_mode || 'heat_cool',
-      heat_to: intersected?.heat_to ?? 68,
-      cool_to: intersected?.cool_to ?? 74
-    };
-
-    nextBlocks.push(newBlock);
-    nextBlocks.sort((a, b) => a.startMinutes - b.startMinutes);
-
-    this.blocksByDay = {
-      ...this.blocksByDay,
-      [day]: nextBlocks
-    };
-  }
-
   private handleSplitBlock(
     e: CustomEvent<{ blockId: string; day: ScheduleDay; splitMinute: number }>
   ) {
     const { blockId, day, splitMinute } = e.detail;
-    const blockList = this.blocksByDay[day];
-    const index = blockList.findIndex((b) => b.id === blockId);
-    if (index === -1) return;
-
-    const original = blockList[index];
-    const originalEnd = original.endMinutes;
-
-    // Truncate original to split time
-    original.endMinutes = splitMinute;
-
-    // Create second piece
-    const secondPiece: InternalBlock = {
-      ...original,
-      id: `${day}_block_${Date.now()}`,
-      startMinutes: splitMinute,
-      endMinutes: originalEnd
-    };
-
-    const nextList = [...blockList, secondPiece].sort((a, b) => a.startMinutes - b.startMinutes);
     this.blocksByDay = {
       ...this.blocksByDay,
-      [day]: nextList
+      [day]: splitBlockInDay(this.blocksByDay[day], blockId, day, splitMinute)
     };
 
     this.activeEditingBlock = null;
@@ -1097,32 +1022,7 @@ export class SchedulePresetCard extends LitElement {
     e: CustomEvent<{ block: InternalBlock; target: 'weekdays' | 'weekend' | 'all' }>
   ) {
     const { block, target } = e.detail;
-    const targetDays: ScheduleDay[] =
-      target === 'weekdays'
-        ? ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']
-        : target === 'weekend'
-        ? ['saturday', 'sunday']
-        : DAYS_OF_WEEK;
-
-    const nextBlocks = { ...this.blocksByDay };
-
-    for (const day of targetDays) {
-      // Overwrite/insert matching block in target days
-      const copy: InternalBlock = {
-        ...block,
-        id: `${day}_block_${Date.now()}_${Math.random()}`,
-        day
-      };
-      // For MVP, append or replace overlapping
-      nextBlocks[day] = [
-        ...nextBlocks[day].filter(
-          (b) => !(b.startMinutes < copy.endMinutes && b.endMinutes > copy.startMinutes)
-        ),
-        copy
-      ].sort((a, b) => a.startMinutes - b.startMinutes);
-    }
-
-    this.blocksByDay = nextBlocks;
+    this.blocksByDay = copyBlockToDays(this.blocksByDay, block, target);
     this.activeEditingBlock = null;
     this.saveCurrentSchedule();
   }
@@ -1159,8 +1059,24 @@ export class SchedulePresetCard extends LitElement {
     return lines;
   }
 
+  private renderResizeHandles(block: InternalBlock) {
+    return html`
+      <div
+        class="resize-handle top"
+        @click=${(e: MouseEvent) => e.stopPropagation()}
+        @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-start')}
+      ></div>
+      <div
+        class="resize-handle bottom"
+        @click=${(e: MouseEvent) => e.stopPropagation()}
+        @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-end')}
+      ></div>
+    `;
+  }
+
   private renderBlockCell(block: InternalBlock) {
-    const trackHeightPx = this.isCompact ? 348 : 548;
+    // Timeline track height: container height (280px compact / 580px full) minus 32px day header
+    const trackHeightPx = this.isCompact ? 248 : 548;
     const startPct = (block.startMinutes / 1440) * 100;
     const duration = block.endMinutes - block.startMinutes;
     const heightPct = (duration / 1440) * 100;
@@ -1171,47 +1087,28 @@ export class SchedulePresetCard extends LitElement {
     const coolColor = getCoolColor(block.cool_to, unit);
     const heatText = getHeatTextColor(block.heat_to, unit);
     const coolText = getCoolTextColor(block.cool_to, unit);
+    const tooltip = formatBlockTooltip(block);
 
-    const tooltip =
-      block.hvac_mode === 'heat_cool'
-        ? `Dual: Heat ${block.heat_to}°, Cool ${block.cool_to}° (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})`
-        : block.hvac_mode === 'heat'
-        ? `Heat: ${block.heat_to}° (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})`
-        : block.hvac_mode === 'cool'
-        ? `Cool: ${block.cool_to}° (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})`
-        : `Off (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})`;
-
-    // Determine layout: side-by-side (rotated for short duration) vs stacked
     const estimatedWidthPx = 60;
     const orientation = getSplitOrientation(estimatedWidthPx, heightPx);
 
     if (block.isGeneric) {
-      const genericTooltip = `Non-Climate Block: No HVAC targets (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})`;
       return html`
         <div
           class="schedule-cell cell-generic"
           style="top: ${startPct}%; height: ${heightPct}%;"
-          title=${genericTooltip}
+          title=${tooltip}
           @click=${(e: MouseEvent) => this.handleBlockClick(e, block)}
         >
           <div class="generic-cell-content">
             ${heightPx >= 28 ? 'No HVAC' : ''}
           </div>
-          <div
-            class="resize-handle top"
-            @click=${(e: MouseEvent) => e.stopPropagation()}
-            @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-start')}
-          ></div>
-          <div
-            class="resize-handle bottom"
-            @click=${(e: MouseEvent) => e.stopPropagation()}
-            @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-end')}
-          ></div>
+          ${this.renderResizeHandles(block)}
         </div>
       `;
     }
 
-    if (block.hvac_mode === 'off') {
+    if (block.hvac_mode === HvacMode.OFF) {
       return html`
         <div
           class="schedule-cell cell-off"
@@ -1220,21 +1117,12 @@ export class SchedulePresetCard extends LitElement {
           @click=${(e: MouseEvent) => this.handleBlockClick(e, block)}
         >
           ${heightPx >= 28 ? 'Off' : ''}
-          <div
-            class="resize-handle top"
-            @click=${(e: MouseEvent) => e.stopPropagation()}
-            @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-start')}
-          ></div>
-          <div
-            class="resize-handle bottom"
-            @click=${(e: MouseEvent) => e.stopPropagation()}
-            @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-end')}
-          ></div>
+          ${this.renderResizeHandles(block)}
         </div>
       `;
     }
 
-    if (block.hvac_mode === 'heat') {
+    if (block.hvac_mode === HvacMode.HEAT) {
       return html`
         <div
           class="schedule-cell"
@@ -1245,21 +1133,12 @@ export class SchedulePresetCard extends LitElement {
           <div style="flex: 1; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.78rem;">
             ${heightPx >= 20 ? `${block.heat_to}°` : ''}
           </div>
-          <div
-            class="resize-handle top"
-            @click=${(e: MouseEvent) => e.stopPropagation()}
-            @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-start')}
-          ></div>
-          <div
-            class="resize-handle bottom"
-            @click=${(e: MouseEvent) => e.stopPropagation()}
-            @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-end')}
-          ></div>
+          ${this.renderResizeHandles(block)}
         </div>
       `;
     }
 
-    if (block.hvac_mode === 'cool') {
+    if (block.hvac_mode === HvacMode.COOL) {
       return html`
         <div
           class="schedule-cell"
@@ -1270,21 +1149,11 @@ export class SchedulePresetCard extends LitElement {
           <div style="flex: 1; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.78rem;">
             ${heightPx >= 20 ? `${block.cool_to}°` : ''}
           </div>
-          <div
-            class="resize-handle top"
-            @click=${(e: MouseEvent) => e.stopPropagation()}
-            @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-start')}
-          ></div>
-          <div
-            class="resize-handle bottom"
-            @click=${(e: MouseEvent) => e.stopPropagation()}
-            @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-end')}
-          ></div>
+          ${this.renderResizeHandles(block)}
         </div>
       `;
     }
 
-    // Default: heat_cool (dual setpoint)
     const isStacked = orientation === 'stacked';
 
     return html`
@@ -1296,35 +1165,22 @@ export class SchedulePresetCard extends LitElement {
       >
         ${isStacked
           ? html`
-              <!-- Top band: Cooling -->
               <div class="cool-band" style="background-color: ${coolColor}; color: ${coolText};">
                 ${heightPx >= 48 ? `${block.cool_to}°` : ''}
               </div>
-              <!-- Bottom band: Heating -->
               <div class="heat-band" style="background-color: ${heatColor}; color: ${heatText};">
                 ${heightPx >= 48 ? `${block.heat_to}°` : ''}
               </div>
             `
           : html`
-              <!-- Rotated Side-by-side for short duration blocks -->
-              <!-- Left band: Heating -->
               <div class="heat-band" style="background-color: ${heatColor}; color: ${heatText};">
                 ${heightPx >= 16 ? `${block.heat_to}°` : ''}
               </div>
-              <!-- Right band: Cooling -->
               <div class="cool-band" style="background-color: ${coolColor}; color: ${coolText};">
                 ${heightPx >= 16 ? `${block.cool_to}°` : ''}
               </div>
             `}
-
-        <div
-          class="resize-handle top"
-          @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-start')}
-        ></div>
-        <div
-          class="resize-handle bottom"
-          @pointerdown=${(e: PointerEvent) => this.handleResizePointerDown(e, block, 'resize-end')}
-        ></div>
+        ${this.renderResizeHandles(block)}
       </div>
     `;
   }
@@ -1336,8 +1192,7 @@ export class SchedulePresetCard extends LitElement {
       this.selectedScheduleId ||
       'Schedule';
 
-    const todayIndex = (new Date().getDay() + 6) % 7; // Monday = 0
-    const todayKey = DAYS_OF_WEEK[todayIndex];
+    const todayKey = DAYS_OF_WEEK[this.todayIndex];
 
     return html`
       <ha-card>
@@ -1411,14 +1266,11 @@ export class SchedulePresetCard extends LitElement {
         <div class="timeline-container ${this.isCompact ? 'compact' : ''} ${this.isEditMode ? 'editing' : ''}">
           <!-- Time Axis -->
           <div class="time-axis">
-            ${(this.isCompact ? [0, 4, 8, 12, 16, 20, 24] : [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]).map((hour) => {
-              const topPct = (hour / 24) * 100;
-              return html`
-                <div class="time-tick" style="top: calc(32px + (100% - 32px) * ${hour / 24});">
-                  ${String(hour).padStart(2, '0')}:00
-                </div>
-              `;
-            })}
+            ${(this.isCompact ? [0, 4, 8, 12, 16, 20, 24] : [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]).map((hour) => html`
+              <div class="time-tick" style="top: calc(32px + (100% - 32px) * ${hour / 24});">
+                ${String(hour).padStart(2, '0')}:00
+              </div>
+            `)}
           </div>
 
           <!-- Day Columns -->
@@ -1531,12 +1383,3 @@ declare global {
     'schedule-preset-card': SchedulePresetCard;
   }
 }
-
-// Announce card to Lovelace custom card picker
-(window as any).customCards = (window as any).customCards || [];
-(window as any).customCards.push({
-  type: 'schedule-preset-card',
-  name: 'Climate Preset Schedule Card',
-  description: 'Visual 7-day schedule editor for climate dual-setpoints and native HA schedule entities.',
-  preview: true
-});

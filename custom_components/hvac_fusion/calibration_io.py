@@ -15,7 +15,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import math
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -31,6 +30,7 @@ from hvac_crossover import (
     EmitterType,
     ModulatingBoilerProducer,
     ProducerType,
+    project_mapping,
 )
 
 from .const import (
@@ -91,13 +91,16 @@ from .const import (
     EmitterConfigType,
     OccupancySensorKind,
     TempSensorKind,
+    parse_finite_float,
 )
-from .cost_tracker import estimate_space_recovery_rates
+from .diagnostics import collect_runtime_diagnostics
 from .history_io import get_scoped_history_entities
 from .profile_store import (
     CUSTOM_PROFILE_PREFIX,
+    PROFILE_ID_RE,
     _map_producer_category,
     async_fetch_remote_index,
+    async_get_integration_version,
     async_list_custom_profiles,
     normalize_profile_id,
     resolve_profile_path,
@@ -105,11 +108,9 @@ from .profile_store import (
 
 _LOGGER = logging.getLogger(__name__)
 
-_MANIFEST_PATH = Path(__file__).resolve().parent / "manifest.json"
-_CACHED_MANIFEST_VERSION: str | None = None
 MAX_CALIBRATION_NOTE_LENGTH = 800
 _ENTITY_ID_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+\Z")
-_PROFILE_REF_RE = re.compile(r"^(?:custom/)?[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\Z")
+_PROFILE_REF_RE = PROFILE_ID_RE
 _EMITTER_INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]*)\Z")
 
 _MODULATING_BOILER_TYPES = frozenset({"boiler", ProducerType.MODULATING_BOILER.value})
@@ -198,30 +199,8 @@ _RecordFn = Callable[[str, Any, Any], None]
 
 
 # ------------------------------------------------------------------
-# Manifest Version & Config Entry Resolution
+# Config Entry Resolution
 # ------------------------------------------------------------------
-
-
-def _read_manifest_version_sync() -> str:
-    """Synchronously read the integration version from manifest.json."""
-    try:
-        data = json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
-        version = data.get("version")
-        if isinstance(version, str) and version.strip():
-            return version.strip()
-    except (OSError, json.JSONDecodeError) as err:
-        _LOGGER.debug("Could not read manifest version: %s", err)
-    return "0.0.0"
-
-
-async def async_get_integration_version(hass: HomeAssistant) -> str:
-    """Return the installed HVAC Fusion version from manifest.json without blocking loop."""
-    global _CACHED_MANIFEST_VERSION
-    if _CACHED_MANIFEST_VERSION is None:
-        _CACHED_MANIFEST_VERSION = await hass.async_add_executor_job(
-            _read_manifest_version_sync
-        )
-    return _CACHED_MANIFEST_VERSION
 
 
 def get_active_config_entry(
@@ -255,11 +234,8 @@ def _parse_bounded_float(
         raise ValueError(f"'{field}' cannot be null.")
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise ValueError(f"'{field}' must be a number.")
-    try:
-        parsed = float(val)
-    except (ValueError, TypeError, OverflowError) as err:
-        raise ValueError(f"'{field}' is out of representable numeric range.") from err
-    if not math.isfinite(parsed):
+    parsed = parse_finite_float(val)
+    if parsed is None:
         raise ValueError(f"'{field}' must be finite.")
     if not (lo <= parsed <= hi):
         raise ValueError(f"'{field}' ({parsed}) must be within [{lo}, {hi}].")
@@ -960,70 +936,48 @@ async def _async_apply_updated_options(
 # ------------------------------------------------------------------
 
 
-async def async_build_diagnostic_snapshot(
-    hass: HomeAssistant,
-    entry: ConfigEntry | None,
-    manager: Any,
-) -> dict[str, Any]:
-    """Build a compact diagnostic snapshot for MCP advisor inspection and calibration."""
-    version = await async_get_integration_version(hass)
-    conf = dict(getattr(manager, "conf", {}) or {})
-    options = dict(entry.options) if entry is not None else conf
+_PRODUCER_SNAPSHOT_SPEC = {
+    "type": CONF_TYPE,
+    "profile": CONF_PROFILE,
+    "fuel_type": CONF_FUEL_TYPE,
+    "nominal_btu": CONF_NOMINAL_BTU,
+    "has_outdoor_reset": CONF_HAS_OUTDOOR_RESET,
+}
+_EMITTER_SNAPSHOT_SPEC = {
+    "type": CONF_TYPE,
+    "producer": CONF_PRODUCER,
+    "entity_id": CONF_ENTITY_ID,
+    "offset": (CONF_OFFSET, 0.0),
+    "nominal_btu": CONF_NOMINAL_BTU,
+    "zone_id": CONF_ZONE_ID,
+    "hydronic_type": CONF_HYDRONIC_TYPE,
+    "design_gpm": CONF_DESIGN_GPM,
+    "hydronic_elements": CONF_HYDRONIC_ELEMENTS,
+}
+_POLICY_SNAPSHOT_SPEC = {
+    "cycling_band_deg": (CONF_CYCLING_BAND, DEFAULT_CYCLING_BAND),
+    "max_comfort_boost_f": (CONF_MAX_COMFORT_BOOST_F, DEFAULT_MAX_COMFORT_BOOST_F),
+    "evaluation_interval_minutes": (
+        CONF_EVALUATION_INTERVAL_MINUTES,
+        DEFAULT_EVALUATION_INTERVAL_MINUTES,
+    ),
+    "heat_pump_safety_band_f": (
+        CONF_HEAT_PUMP_SAFETY_BAND_F,
+        DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+    ),
+}
+_TARIFF_SNAPSHOT_SPEC = {
+    "electric_cost_per_kwh": "elec_cost_per_kwh",
+    "gas_cost_per_therm": "gas_cost_per_therm",
+    "propane_cost_per_gal": "propane_cost_per_gal",
+    "oil_cost_per_gal": "oil_cost_per_gal",
+}
 
-    outdoor_val, outdoor_src, outdoor_active_eid = manager.resolve_outdoor_temp(
-        update_state=False
-    )
 
-    spaces_synthesis: dict[str, Any] = {}
-    space_temps: dict[str, float] = {}
-    for s_conf in manager.spaces_config:
-        s_id = s_conf.get(CONF_ID)
-        if not s_id:
-            continue
-        syn = manager.get_space_temp_synthesis(s_conf)
-        spaces_synthesis[s_id] = syn.to_diagnostics_dict()
-        if syn.comfort_temp is not None:
-            space_temps[s_id] = syn.comfort_temp
-
-    last_plan = getattr(manager, "last_plan", None)
-    coord_cfg = getattr(getattr(manager, "coordinator", None), "config", None)
-    safety_band = getattr(
-        coord_cfg, "heat_pump_min_temp_safety_band_f", DEFAULT_HEAT_PUMP_SAFETY_BAND_F
-    )
-    get_call_mins = getattr(manager, "_get_boiler_call_minutes", None)
-    modeled_recovery_rates = estimate_space_recovery_rates(
-        topology=getattr(manager, "topology", None),
-        outdoor_temp=outdoor_val,
-        space_temps=space_temps,
-        plan=last_plan,
-        boiler_call_minutes=get_call_mins(datetime.now(UTC))
-        if callable(get_call_mins)
-        else {},
-        safety_band_f=float(safety_band)
-        if isinstance(safety_band, (int, float)) and not isinstance(safety_band, bool)
-        else DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
-    )
-
-    plan_diag: dict[str, Any] | None = None
-    if last_plan is not None and getattr(last_plan, "diagnostics", None) is not None:
-        diag = last_plan.diagnostics
-        plan_diag = {
-            "economic_crossover_temp": diag.economic_crossover_temp,
-            "system_phase": (
-                diag.system_phase.value
-                if hasattr(diag.system_phase, "value")
-                else str(diag.system_phase)
-            ),
-            "outdoor_temp_unavailable": getattr(
-                diag, "outdoor_temp_unavailable", False
-            ),
-            "odu_modes": dict(diag.odu_modes),
-            "odu_load_fractions": dict(getattr(diag, "odu_load_fractions", {})),
-            "space_crossover_temps": dict(diag.space_crossover_temps),
-            "explanations": list(diag.explanations),
-        }
-
-    topo = getattr(manager, "topology", None)
+def _serialize_producers_snapshot(
+    conf: dict[str, Any], topo: Any, last_plan: Any
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """Serialize configured & resolved producers for the diagnostic snapshot."""
     producers_out: dict[str, Any] = {}
     producer_profiles_by_norm: dict[str, list[str]] = {}
     for p_id, p_conf in (conf.get(CONF_PRODUCERS) or {}).items():
@@ -1035,90 +989,82 @@ async def async_build_diagnostic_snapshot(
             ).append(p_id)
         p_info: dict[str, Any] = {
             "name": p_conf.get(CONF_NAME, p_id),
-            "type": p_conf.get(CONF_TYPE),
-            "profile": p_conf.get(CONF_PROFILE),
-            "fuel_type": p_conf.get(CONF_FUEL_TYPE),
-            "nominal_btu": p_conf.get(CONF_NOMINAL_BTU),
-            "has_outdoor_reset": p_conf.get(CONF_HAS_OUTDOOR_RESET),
+            **project_mapping(p_conf, _PRODUCER_SNAPSHOT_SPEC),
         }
         p_topo = topo.get_producer(p_id) if topo is not None else None
         if p_topo is not None and hasattr(p_topo, "rated_afue"):
             p_info["resolved_afue"] = p_topo.rated_afue
         if isinstance(p_topo, ModulatingBoilerProducer):
-            p_info["resolved_boiler"] = {
-                "reset_mode": (
-                    p_topo.reset_mode.value
-                    if hasattr(p_topo.reset_mode, "value")
-                    else str(p_topo.reset_mode)
-                ),
-                "demand_ramp_base_temp_f": p_topo.demand_ramp_base_temp_f,
-                "demand_ramp_rate_f_per_min": p_topo.demand_ramp_rate_f_per_min,
-                "demand_ramp_max_temp_f": p_topo.demand_ramp_max_temp_f,
-                "primary_flow_gpm": p_topo.primary_flow_gpm,
-                "rated_afue": p_topo.rated_afue,
-            }
+            p_info["resolved_boiler"] = p_topo.to_boiler_dict()
             p_dir = (
                 last_plan.producer_directives.get(p_id)
                 if (last_plan and last_plan.producer_directives)
                 else None
             )
             if p_dir is not None:
-                p_info["live_boiler"] = {
-                    "is_active": p_dir.is_active,
-                    "boiler_call_minutes": p_dir.boiler_call_minutes,
-                    "estimated_supply_temp_f": p_dir.estimated_supply_temp_f,
-                    "estimated_return_temp_f": p_dir.estimated_return_temp_f,
-                    "estimated_efficiency": p_dir.estimated_efficiency,
-                    "condensing_state": (
-                        p_dir.condensing_state.value
-                        if hasattr(p_dir.condensing_state, "value")
-                        else p_dir.condensing_state
-                    ),
-                }
+                p_info["live_boiler"] = p_dir.to_live_boiler_dict()
         producers_out[p_id] = p_info
+    return producers_out, producer_profiles_by_norm
 
+
+def _serialize_spaces_snapshot(
+    manager: Any, spaces_synthesis: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Serialize configured spaces, emitters, and synthesis state for the snapshot."""
     space_entities = getattr(manager, "space_entities", {}) or {}
-    spaces_out = [
-        {
-            "id": s_id,
-            "name": s_conf.get(CONF_NAME, s_id),
-            "climate_entity_id": (
-                getattr(space_entities[s_id], "entity_id", None)
-                if s_id in space_entities
-                else None
-            ),
-            "floor_area_sqft": s_conf.get(CONF_FLOOR_AREA),
-            "ceiling_height_ft": s_conf.get(CONF_CEILING_HEIGHT),
-            "envelope_score": s_conf.get(CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE),
-            "thermal_mass": s_conf.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS),
-            "load_factor": s_conf.get(CONF_LOAD_FACTOR, 1.0),
-            "priority": s_conf.get(CONF_PRIORITY, 5),
-            "shared_boiler_role": s_conf.get(CONF_SHARED_BOILER_ROLE),
-            "temp_sensor": s_conf.get(CONF_TEMP_SENSOR),
-            "temp_sensors": s_conf.get(CONF_TEMP_SENSORS, []),
-            "occupancy_sensors": s_conf.get(CONF_OCCUPANCY_SENSORS, []),
-            "window_sensor": s_conf.get(CONF_WINDOW_SENSOR),
-            "emitters": [
-                {
-                    "index": idx,
-                    "type": em.get(CONF_TYPE),
-                    "producer": em.get(CONF_PRODUCER),
-                    "entity_id": em.get(CONF_ENTITY_ID),
-                    "offset": em.get(CONF_OFFSET, 0.0),
-                    "nominal_btu": em.get(CONF_NOMINAL_BTU),
-                    "zone_id": em.get(CONF_ZONE_ID),
-                    "hydronic_type": em.get(CONF_HYDRONIC_TYPE),
-                    "design_gpm": em.get(CONF_DESIGN_GPM),
-                    "hydronic_elements": em.get(CONF_HYDRONIC_ELEMENTS),
-                }
-                for idx, em in enumerate(s_conf.get(CONF_EMITTERS) or [])
-                if isinstance(em, dict)
-            ],
-            "synthesis": spaces_synthesis.get(s_id),
-        }
-        for s_conf in manager.spaces_config
-        if (s_id := str(s_conf.get(CONF_ID) or ""))
-    ]
+    spaces_out: list[dict[str, Any]] = []
+    for s_conf in manager.spaces_config:
+        s_id = str(s_conf.get(CONF_ID) or "")
+        if not s_id:
+            continue
+        spaces_out.append(
+            {
+                "id": s_id,
+                "name": s_conf.get(CONF_NAME, s_id),
+                "climate_entity_id": (
+                    getattr(space_entities[s_id], "entity_id", None)
+                    if s_id in space_entities
+                    else None
+                ),
+                "floor_area_sqft": s_conf.get(CONF_FLOOR_AREA),
+                "ceiling_height_ft": s_conf.get(CONF_CEILING_HEIGHT),
+                "envelope_score": s_conf.get(
+                    CONF_ENVELOPE_SCORE, DEFAULT_ENVELOPE_SCORE
+                ),
+                "thermal_mass": s_conf.get(CONF_THERMAL_MASS, DEFAULT_THERMAL_MASS),
+                "load_factor": s_conf.get(CONF_LOAD_FACTOR, 1.0),
+                "priority": s_conf.get(CONF_PRIORITY, 5),
+                "shared_boiler_role": s_conf.get(CONF_SHARED_BOILER_ROLE),
+                "temp_sensor": s_conf.get(CONF_TEMP_SENSOR),
+                "temp_sensors": s_conf.get(CONF_TEMP_SENSORS, []),
+                "occupancy_sensors": s_conf.get(CONF_OCCUPANCY_SENSORS, []),
+                "window_sensor": s_conf.get(CONF_WINDOW_SENSOR),
+                "emitters": [
+                    {"index": idx, **project_mapping(em, _EMITTER_SNAPSHOT_SPEC)}
+                    for idx, em in enumerate(s_conf.get(CONF_EMITTERS) or [])
+                    if isinstance(em, dict)
+                ],
+                "synthesis": spaces_synthesis.get(s_id),
+            }
+        )
+    return spaces_out
+
+
+async def async_build_diagnostic_snapshot(
+    hass: HomeAssistant,
+    entry: ConfigEntry | None,
+    manager: Any,
+) -> dict[str, Any]:
+    """Build a compact diagnostic snapshot for MCP advisor inspection and calibration."""
+    version = await async_get_integration_version(hass)
+    conf = dict(getattr(manager, "conf", {}) or {})
+    options = dict(entry.options) if entry is not None else conf
+
+    live = collect_runtime_diagnostics(manager)
+    producers_out, producer_profiles_by_norm = _serialize_producers_snapshot(
+        conf, getattr(manager, "topology", None), live["last_plan"]
+    )
+    spaces_out = _serialize_spaces_snapshot(manager, live["spaces_synthesis"])
 
     remote_by_norm = {
         normalize_profile_id(str(item["value"])): str(item["value"])
@@ -1147,21 +1093,12 @@ async def async_build_diagnostic_snapshot(
         "integration_version": version,
         "policies": {
             "control_enabled": manager.control_enabled,
-            "cycling_band_deg": conf.get(CONF_CYCLING_BAND, DEFAULT_CYCLING_BAND),
-            "max_comfort_boost_f": conf.get(
-                CONF_MAX_COMFORT_BOOST_F, DEFAULT_MAX_COMFORT_BOOST_F
-            ),
-            "evaluation_interval_minutes": conf.get(
-                CONF_EVALUATION_INTERVAL_MINUTES, DEFAULT_EVALUATION_INTERVAL_MINUTES
-            ),
-            "heat_pump_safety_band_f": conf.get(
-                CONF_HEAT_PUMP_SAFETY_BAND_F, DEFAULT_HEAT_PUMP_SAFETY_BAND_F
-            ),
+            **project_mapping(conf, _POLICY_SNAPSHOT_SPEC),
         },
         "outdoor_temperature": {
-            "value": outdoor_val,
-            "source": outdoor_src.value,
-            "active_entity": outdoor_active_eid,
+            "value": live["outdoor_val"],
+            "source": live["outdoor_src"].value,
+            "active_entity": live["outdoor_active_eid"],
             "age_minutes": manager.outdoor_temp_age_minutes,
             "primary_entity": conf.get(CONF_OUTDOOR_TEMPERATURE_ENTITY),
             "fallback_entities": list(
@@ -1169,10 +1106,7 @@ async def async_build_diagnostic_snapshot(
             ),
         },
         "tariffs": {
-            "electric_cost_per_kwh": tariffs.elec_cost_per_kwh,
-            "gas_cost_per_therm": tariffs.gas_cost_per_therm,
-            "propane_cost_per_gal": tariffs.propane_cost_per_gal,
-            "oil_cost_per_gal": tariffs.oil_cost_per_gal,
+            **project_mapping(tariffs, _TARIFF_SNAPSHOT_SPEC),
             "configured": dict(conf.get(CONF_TARIFFS) or {}),
         },
         "producers": producers_out,
@@ -1180,8 +1114,8 @@ async def async_build_diagnostic_snapshot(
         "runtime": {
             "cost_estimates": dict(manager.cost_estimates),
             "emitter_compensation": dict(getattr(manager, "_emitter_compensation", {})),
-            "modeled_recovery_rates": modeled_recovery_rates,
-            "plan_diagnostics": plan_diag,
+            "modeled_recovery_rates": live["modeled_recovery_rates"],
+            "plan_diagnostics": live["plan_diag"],
         },
         "custom_profiles": custom_profiles_out,
         "calibration_notes": list(options.get(CONF_CALIBRATION_NOTES) or []),

@@ -1423,20 +1423,21 @@ async def test_adversarial_regression_guards(
     assert ff_attrs["phase"] == "dual_fuel"
     assert ff_attrs["current_boost"] == 2.0
 
-    # Whitespace-only entity_ids rejected both at probatio schema and history_io helper layer
-    with pytest.raises(probatio.error.MultipleInvalid):
-        await hist_tool.async_call(
-            hass,
-            ToolInput(
-                tool_name=hist_tool.name,
-                tool_args={
-                    "start_time": t0.isoformat(),
-                    "end_time": t1.isoformat(),
-                    "entity_ids": ["   "],
-                },
-            ),
-            ctx,
-        )
+    # Whitespace-only entity_ids rejected both at tool schema (ToolResult error) and history_io helper layer
+    h_ws_tool = await hist_tool.async_call(
+        hass,
+        ToolInput(
+            tool_name=hist_tool.name,
+            tool_args={
+                "start_time": t0.isoformat(),
+                "end_time": t1.isoformat(),
+                "entity_ids": ["   "],
+            },
+        ),
+        ctx,
+    )
+    assert h_ws_tool.error is True
+    assert "error" in h_ws_tool.data
     h_ws_direct = await async_get_hvac_state_history(
         hass,
         manager,

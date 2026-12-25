@@ -4,6 +4,13 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.const import (
+    CONF_ID,
+    CONF_NAME,
+)
+from homeassistant.core import HomeAssistant, State
+from pytest_homeassistant.common import MockConfigEntry
+
 from custom_components.hvac_fusion import (
     DOMAIN,
     HvacFusionManager,
@@ -32,12 +39,6 @@ from custom_components.hvac_fusion.sensor import (
     HvacFusionProducerSensor,
     _build_cost_sensors,
 )
-from homeassistant.const import (
-    CONF_ID,
-    CONF_NAME,
-)
-from homeassistant.core import HomeAssistant, State
-from pytest_homeassistant.common import MockConfigEntry
 
 
 @pytest.mark.asyncio
@@ -309,6 +310,9 @@ async def test_producer_sensor_active_delivery_units_no_cross_contamination(
 ) -> None:
     """Test that producer status sensors strictly isolate their own delivery units across multiple producer types."""
     from unittest.mock import MagicMock
+
+    from homeassistant.const import CONF_ENTITY_ID, CONF_ID
+
     from custom_components.hvac_fusion.const import (
         CONF_EMITTERS,
         CONF_PRODUCER,
@@ -316,7 +320,6 @@ async def test_producer_sensor_active_delivery_units_no_cross_contamination(
         CONF_TEMP_SENSOR,
         CONF_ZONE_ID,
     )
-    from homeassistant.const import CONF_ENTITY_ID, CONF_ID
 
     conf = {
         CONF_NAME: "Multi-Producer Multi-Emitter System",
@@ -975,12 +978,13 @@ async def test_like_for_like_cop_and_stacked_cost_decomposition(
     hass: HomeAssistant,
 ) -> None:
     """Verify live break_even_cop, load-aware ODU current_cop, safety_lockout, and 4-way stacked cost sensors."""
+    from homeassistant.components.sensor import SensorStateClass
+
     from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
     from custom_components.hvac_fusion.const import (
         CONF_ZONE_ID,
         DispatchEfficiencyStatus,
     )
-    from homeassistant.components.sensor import SensorStateClass
 
     hass.states.async_set("sensor.outdoor_temp", "38.0")
     hass.states.async_set("sensor.ff_temp", "64.0")
@@ -1124,10 +1128,11 @@ async def test_h2_total_increasing_restore_prevents_restart_reset(
     """Verify H2: opt-in TOTAL_INCREASING sensors restore their own state before writing initial state."""
     from unittest.mock import AsyncMock
 
+    from homeassistant.components.sensor import SensorStateClass
+
     from custom_components.hvac_fusion.sensor import (
         HvacFusionCumulativeCostMatrixSensor,
     )
-    from homeassistant.components.sensor import SensorStateClass
 
     manager = MagicMock(spec=HvacFusionManager)
     manager.entry_id = "test_restore"

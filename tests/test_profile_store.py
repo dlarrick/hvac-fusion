@@ -10,6 +10,9 @@ from unittest.mock import patch
 
 import aiohttp
 import pytest
+from homeassistant.const import CONF_ID, CONF_NAME
+from homeassistant.core import HomeAssistant
+
 from custom_components.hvac_fusion import HvacFusionManager
 from custom_components.hvac_fusion.config_flow import (
     async_get_available_producer_profiles,
@@ -29,8 +32,6 @@ from custom_components.hvac_fusion.profile_store import (
     async_fetch_remote_index,
     resolve_profile_path,
 )
-from homeassistant.const import CONF_ID, CONF_NAME
-from homeassistant.core import HomeAssistant
 
 SAMPLE_INDEX = {
     "version": 1,
@@ -264,3 +265,27 @@ async def test_manager_hourly_revalidation_rebuilds_topology(
         await manager.async_evaluate()
         assert len(session.calls) == 2
         assert manager.topology.producers[0].min_operational_temp_f == -20.0
+
+
+@pytest.mark.asyncio
+async def test_fetch_with_etag_disables_redirects() -> None:
+    """_fetch_with_etag explicitly passes allow_redirects=False to guard against SSRF."""
+    from custom_components.hvac_fusion.profile_store import _fetch_with_etag
+
+    captured: dict[str, object] = {}
+
+    class _StrictSession:
+        def get(self, url, *, headers=None, timeout=None, allow_redirects=True):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["allow_redirects"] = allow_redirects
+            return _FakeResponse(200, '{"ok": true}', {"ETag": '"v1"'})
+
+    status, text, etag = await _fetch_with_etag(
+        _StrictSession(), "https://example.invalid/index.json", '"v0"'
+    )
+    assert status == 200
+    assert text == '{"ok": true}'
+    assert etag == '"v1"'
+    assert captured["allow_redirects"] is False
+    assert captured["headers"] == {"If-None-Match": '"v0"'}

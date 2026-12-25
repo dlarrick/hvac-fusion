@@ -38,6 +38,7 @@ hvac-fusion/
 │       │   └── schedule_efficiency_audit.md
 │       ├── advisor_store.py          # Hosted + bundled Advisor guide loader (ETag + SHA-256)
 │       ├── __init__.py               # HvacFusionManager: thin HA coordinator & lifecycle orchestration
+│       ├── boiler_tracker.py         # Modulating boiler continuous call-duration timer & history bootstrap
 │       ├── calibration_io.py         # Diagnostic snapshot, bounded calibration updates & version-gated backups
 │       ├── climate.py                # HvacFusionSpaceClimate: virtual space climate entities (Tier 2/3)
 │       ├── config_flow.py            # UI Setup & Options Flow (4-menu hub + collapsed Advanced calibration)
@@ -82,12 +83,16 @@ hvac-fusion/
 │       ├── components/
 │       │   ├── card-editor.ts        # Visual card editor for custom:schedule-preset-card
 │       │   ├── preset-dialog.ts      # Modal dialog for editing schedule timeblocks and setpoints
+│       │   ├── shared-editor-styles.ts # Shared editor CSS & config-changed event dispatcher
 │       │   ├── status-editor.ts      # Visual card editor for custom:hvac-fusion-status-card
 │       │   └── system-editor.ts      # Visual card editor for custom:hvac-fusion-system-card
 │       ├── services/
 │       │   └── ha-schedule.ts        # WebSocket service abstraction for Home Assistant schedule entities
+│       ├── styles/
+│       │   └── shared-card-styles.ts # Shared expandable diagnostics drawer & pill CSS
 │       └── utils/
 │           ├── colors.ts             # Preset mode color scheme mapping
+│           ├── schedule-geometry.ts  # Pure block carve/split/resize/copy & tooltip helpers
 │           └── time.ts               # Time conversion, quantization, and formatting helpers
 ├── hacs.json                         # HACS integration metadata
 ├── pytest.ini                        # Pytest runner configuration

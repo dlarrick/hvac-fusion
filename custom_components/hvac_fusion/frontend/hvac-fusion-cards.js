@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 var _a;
-const t$2 = globalThis, e$2 = t$2.ShadowRoot && (void 0 === t$2.ShadyCSS || t$2.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype, s$2 = Symbol(), o$4 = /* @__PURE__ */ new WeakMap();
+const t$1 = globalThis, e$2 = t$1.ShadowRoot && (void 0 === t$1.ShadyCSS || t$1.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype, s$2 = Symbol(), o$4 = /* @__PURE__ */ new WeakMap();
 let n$3 = class n {
   constructor(t2, e2, o2) {
     if (this._$cssResult$ = true, o2 !== s$2) throw Error("CSSResult is not constructable. Use `unsafeCSS` or `css` instead.");
@@ -33,7 +33,7 @@ const r$4 = (t2) => new n$3("string" == typeof t2 ? t2 : t2 + "", void 0, s$2), 
 }, S$1 = (s2, o2) => {
   if (e$2) s2.adoptedStyleSheets = o2.map((t2) => t2 instanceof CSSStyleSheet ? t2 : t2.styleSheet);
   else for (const e2 of o2) {
-    const o3 = document.createElement("style"), n3 = t$2.litNonce;
+    const o3 = document.createElement("style"), n3 = t$1.litNonce;
     void 0 !== n3 && o3.setAttribute("nonce", n3), o3.textContent = e2.cssText, s2.appendChild(o3);
   }
 }, c$2 = e$2 ? (t2) => t2 : (t2) => t2 instanceof CSSStyleSheet ? ((t3) => {
@@ -285,7 +285,7 @@ y$1.elementStyles = [], y$1.shadowRootOptions = { mode: "open" }, y$1[d$1("eleme
  * Copyright 2017 Google LLC
  * SPDX-License-Identifier: BSD-3-Clause
  */
-const t$1 = globalThis, i$1 = (t2) => t2, s$1 = t$1.trustedTypes, e = s$1 ? s$1.createPolicy("lit-html", { createHTML: (t2) => t2 }) : void 0, h = "$lit$", o$2 = `lit$${Math.random().toFixed(9).slice(2)}$`, n$1 = "?" + o$2, r$2 = `<${n$1}>`, l = document, c = () => l.createComment(""), a = (t2) => null === t2 || "object" != typeof t2 && "function" != typeof t2, u = Array.isArray, d = (t2) => u(t2) || "function" == typeof (t2 == null ? void 0 : t2[Symbol.iterator]), f = "[ 	\n\f\r]", v = /<(?:(!--|\/[^a-zA-Z])|(\/?[a-zA-Z][^>\s]*)|(\/?$))/g, _ = /-->/g, m = />/g, p = RegExp(`>|${f}(?:([^\\s"'>=/]+)(${f}*=${f}*(?:[^ 	
+const t = globalThis, i$1 = (t2) => t2, s$1 = t.trustedTypes, e = s$1 ? s$1.createPolicy("lit-html", { createHTML: (t2) => t2 }) : void 0, h = "$lit$", o$2 = `lit$${Math.random().toFixed(9).slice(2)}$`, n$1 = "?" + o$2, r$2 = `<${n$1}>`, l = document, c = () => l.createComment(""), a = (t2) => null === t2 || "object" != typeof t2 && "function" != typeof t2, u = Array.isArray, d = (t2) => u(t2) || "function" == typeof (t2 == null ? void 0 : t2[Symbol.iterator]), f = "[ 	\n\f\r]", v = /<(?:(!--|\/[^a-zA-Z])|(\/?[a-zA-Z][^>\s]*)|(\/?$))/g, _ = /-->/g, m = />/g, p = RegExp(`>|${f}(?:([^\\s"'>=/]+)(${f}*=${f}*(?:[^ 	
 \f\r"'\`<>=]|("|')|))|$)`, "g"), g = /'/g, $ = /"/g, y2 = /^(?:script|style|textarea|title)$/i, x = (t2) => (i2, ...s2) => ({ _$litType$: t2, strings: i2, values: s2 }), b = x(1), E = Symbol.for("lit-noChange"), A = Symbol.for("lit-nothing"), C = /* @__PURE__ */ new WeakMap(), P = l.createTreeWalker(l, 129);
 function V(t2, i2) {
   if (!u(t2) || !t2.hasOwnProperty("raw")) throw Error("invalid template strings array");
@@ -504,8 +504,8 @@ class Z {
     M(this, t2);
   }
 }
-const B = t$1.litHtmlPolyfillSupport;
-B == null ? void 0 : B(S, k), (t$1.litHtmlVersions ?? (t$1.litHtmlVersions = [])).push("3.3.3");
+const B = t.litHtmlPolyfillSupport;
+B == null ? void 0 : B(S, k), (t.litHtmlVersions ?? (t.litHtmlVersions = [])).push("3.3.3");
 const D = (t2, i2, s2) => {
   const e2 = (s2 == null ? void 0 : s2.renderBefore) ?? i2;
   let h2 = e2._$litPart$;
@@ -550,16 +550,6 @@ i._$litElement$ = true, i["finalized"] = true, (_a = s.litElementHydrateSupport)
 const o$1 = s.litElementPolyfillSupport;
 o$1 == null ? void 0 : o$1({ LitElement: i });
 (s.litElementVersions ?? (s.litElementVersions = [])).push("4.2.2");
-/**
- * @license
- * Copyright 2017 Google LLC
- * SPDX-License-Identifier: BSD-3-Clause
- */
-const t = (t2) => (e2, o2) => {
-  void 0 !== o2 ? o2.addInitializer(() => {
-    customElements.define(t2, e2);
-  }) : customElements.define(t2, e2);
-};
 /**
  * @license
  * Copyright 2017 Google LLC
@@ -618,6 +608,22 @@ const DAY_LABELS = {
   saturday: { short: "Sat", full: "Saturday" },
   sunday: { short: "Sun", full: "Sunday" }
 };
+const HvacMode = {
+  HEAT_COOL: "heat_cool",
+  HEAT: "heat",
+  COOL: "cool",
+  OFF: "off"
+};
+const ComfortBoostFeeling = {
+  TOO_COLD: "too_cold",
+  TOO_HOT: "too_hot"
+};
+const OutdoorTempSource = {
+  PRIMARY: "primary",
+  FALLBACK: "fallback",
+  CACHED: "cached",
+  UNAVAILABLE: "unavailable"
+};
 const DispatchEfficiencyStatus = {
   OPTIMIZED: "optimized",
   RAPID_RECOVERY: "rapid_recovery",
@@ -627,12 +633,10 @@ const ProducerState = {
   IDLE: "idle",
   HEATING: "heating",
   COOLING: "cooling",
-  ACTIVE: "active",
   LOCKED_OUT: "locked_out"
 };
 const ProducerType = {
-  INVERTER_HEAT_PUMP: "inverter_heat_pump",
-  MODULATING_BOILER: "modulating_boiler"
+  INVERTER_HEAT_PUMP: "inverter_heat_pump"
 };
 const DEFAULT_STATUS_DIAGNOSTICS = [
   "phase",
@@ -679,6 +683,121 @@ function formatTimeDisplay(minutes, use24Hour = true) {
 function snapMinutes(minutes, stepSize = 15) {
   const rounded = Math.round(minutes / stepSize) * stepSize;
   return Math.min(1440, Math.max(0, rounded));
+}
+function emptyWeekBlocks() {
+  return {
+    monday: [],
+    tuesday: [],
+    wednesday: [],
+    thursday: [],
+    friday: [],
+    saturday: [],
+    sunday: []
+  };
+}
+function getTodayIndex(now = /* @__PURE__ */ new Date()) {
+  return (now.getDay() + 6) % 7;
+}
+function formatBlockTooltip(block) {
+  const timeRange = `${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)}`;
+  if (block.isGeneric) {
+    return `Non-Climate Block: No HVAC targets (${timeRange})`;
+  }
+  if (block.hvac_mode === HvacMode.HEAT_COOL) {
+    return `Dual: Heat ${block.heat_to}°, Cool ${block.cool_to}° (${timeRange})`;
+  }
+  if (block.hvac_mode === HvacMode.HEAT) {
+    return `Heat: ${block.heat_to}° (${timeRange})`;
+  }
+  if (block.hvac_mode === HvacMode.COOL) {
+    return `Cool: ${block.cool_to}° (${timeRange})`;
+  }
+  return `Off (${timeRange})`;
+}
+function carveBlockIntoDay(blockList, day, carveStart, carveEnd, nowTs = Date.now()) {
+  const nextBlocks = [];
+  const intersected = blockList.find(
+    (b2) => b2.startMinutes < carveEnd && b2.endMinutes > carveStart
+  );
+  for (const b2 of blockList) {
+    if (b2.endMinutes <= carveStart || b2.startMinutes >= carveEnd) {
+      nextBlocks.push(b2);
+    } else if (b2.startMinutes < carveStart && b2.endMinutes > carveEnd) {
+      nextBlocks.push({
+        ...b2,
+        id: `${b2.day}_block_${nowTs}_left`,
+        endMinutes: carveStart
+      });
+      nextBlocks.push({
+        ...b2,
+        id: `${b2.day}_block_${nowTs}_right`,
+        startMinutes: carveEnd
+      });
+    } else if (b2.startMinutes < carveStart && b2.endMinutes > carveStart && b2.endMinutes <= carveEnd) {
+      nextBlocks.push({ ...b2, endMinutes: carveStart });
+    } else if (b2.startMinutes >= carveStart && b2.startMinutes < carveEnd && b2.endMinutes > carveEnd) {
+      nextBlocks.push({ ...b2, startMinutes: carveEnd });
+    }
+  }
+  nextBlocks.push({
+    id: `${day}_block_${nowTs}`,
+    day,
+    startMinutes: carveStart,
+    endMinutes: carveEnd,
+    hvac_mode: (intersected == null ? void 0 : intersected.hvac_mode) ?? HvacMode.HEAT_COOL,
+    heat_to: (intersected == null ? void 0 : intersected.heat_to) ?? 68,
+    cool_to: (intersected == null ? void 0 : intersected.cool_to) ?? 74
+  });
+  return nextBlocks.sort((a2, b2) => a2.startMinutes - b2.startMinutes);
+}
+function splitBlockInDay(blockList, blockId, day, splitMinute, nowTs = Date.now()) {
+  const index = blockList.findIndex((b2) => b2.id === blockId);
+  if (index === -1) return [...blockList];
+  const original = blockList[index];
+  if (splitMinute <= original.startMinutes || splitMinute >= original.endMinutes) {
+    return [...blockList];
+  }
+  const firstPiece = { ...original, endMinutes: splitMinute };
+  const secondPiece = {
+    ...original,
+    id: `${day}_block_${nowTs}`,
+    startMinutes: splitMinute
+  };
+  return [
+    ...blockList.slice(0, index),
+    firstPiece,
+    secondPiece,
+    ...blockList.slice(index + 1)
+  ].sort((a2, b2) => a2.startMinutes - b2.startMinutes);
+}
+function resizeBlockInDay(blockList, blockId, edge, nextMinute, abuttingBlockId) {
+  return blockList.map((b2) => {
+    if (b2.id === blockId) {
+      return edge === "resize-start" ? { ...b2, startMinutes: nextMinute } : { ...b2, endMinutes: nextMinute };
+    }
+    if (abuttingBlockId && b2.id === abuttingBlockId) {
+      return edge === "resize-start" ? { ...b2, endMinutes: nextMinute } : { ...b2, startMinutes: nextMinute };
+    }
+    return b2;
+  });
+}
+function copyBlockToDays(blocksByDay, block, target, nowTs = Date.now()) {
+  const targetDays = target === "weekdays" ? ["monday", "tuesday", "wednesday", "thursday", "friday"] : target === "weekend" ? ["saturday", "sunday"] : DAYS_OF_WEEK;
+  const nextBlocks = { ...blocksByDay };
+  for (const day of targetDays) {
+    const copy = {
+      ...block,
+      id: `${day}_block_${nowTs}_${Math.random()}`,
+      day
+    };
+    nextBlocks[day] = [
+      ...nextBlocks[day].filter(
+        (b2) => !(b2.startMinutes < copy.endMinutes && b2.endMinutes > copy.startMinutes)
+      ),
+      copy
+    ].sort((a2, b2) => a2.startMinutes - b2.startMinutes);
+  }
+  return nextBlocks;
 }
 let syncChannel = null;
 try {
@@ -812,7 +931,8 @@ async function updateHASchedule(hass, scheduleId, name, days, icon) {
 }
 function isClimatePayload(data) {
   if (!data || typeof data !== "object") return false;
-  return data.hvac_mode !== void 0 || data.mode !== void 0 || data.heat_to !== void 0 || data.cool_to !== void 0 || data.target_temp_low !== void 0 || data.target_temp_high !== void 0 || data.temperature !== void 0;
+  const rec = data;
+  return rec.hvac_mode !== void 0 || rec.mode !== void 0 || rec.heat_to !== void 0 || rec.cool_to !== void 0 || rec.target_temp_low !== void 0 || rec.target_temp_high !== void 0 || rec.temperature !== void 0;
 }
 function isForeignSchedule(scheduleItem) {
   if (!scheduleItem) return false;
@@ -834,8 +954,6 @@ async function findScheduleInList(list, entityId, hass) {
   if (!list || list.length === 0 || !entityId) return void 0;
   const fullEntityId = entityId.startsWith("schedule.") ? entityId : `schedule.${entityId}`;
   const shortId = entityId.replace(/^schedule\./, "");
-  const direct = list.find((s2) => s2.id === fullEntityId || s2.id === shortId);
-  if (direct) return direct;
   if (hass) {
     try {
       const entry = await hass.callWS({
@@ -845,29 +963,26 @@ async function findScheduleInList(list, entityId, hass) {
       if (entry == null ? void 0 : entry.unique_id) {
         const match = list.find((s2) => s2.id === entry.unique_id);
         if (match) return match;
+        return void 0;
       }
     } catch {
     }
   }
-  return void 0;
+  return list.find((s2) => s2.id === fullEntityId || s2.id === shortId);
 }
+const VALID_HVAC_MODES = new Set(Object.values(HvacMode));
 function convertToInternalBlocks(scheduleItem) {
-  const result = {
-    monday: [],
-    tuesday: [],
-    wednesday: [],
-    thursday: [],
-    friday: [],
-    saturday: [],
-    sunday: []
-  };
+  const result = emptyWeekBlocks();
   if (!scheduleItem) return result;
   for (const day of DAYS_OF_WEEK) {
     const rawBlocks = scheduleItem[day] || [];
     result[day] = rawBlocks.map((b2, index) => {
       const data = b2.data || {};
       const hasClimate = isClimatePayload(data);
-      const mode = (data.hvac_mode || data.mode || (hasClimate ? "heat_cool" : "off")).toLowerCase();
+      const rawMode = String(
+        data.hvac_mode || data.mode || (hasClimate ? HvacMode.HEAT_COOL : HvacMode.OFF)
+      ).toLowerCase();
+      const mode = VALID_HVAC_MODES.has(rawMode) ? rawMode : HvacMode.HEAT_COOL;
       const heat = data.heat_to ?? data.target_temp_low ?? data.temperature ?? 68;
       const cool = data.cool_to ?? data.target_temp_high ?? 74;
       return {
@@ -875,7 +990,7 @@ function convertToInternalBlocks(scheduleItem) {
         day,
         startMinutes: timeStringToMinutes(b2.from),
         endMinutes: timeStringToMinutes(b2.to),
-        hvac_mode: ["heat_cool", "heat", "cool", "off"].includes(mode) ? mode : "heat_cool",
+        hvac_mode: mode,
         heat_to: Number(heat),
         cool_to: Number(cool),
         isGeneric: !hasClimate,
@@ -886,15 +1001,7 @@ function convertToInternalBlocks(scheduleItem) {
   return result;
 }
 function convertToHABlocks(blocksByDay) {
-  const result = {
-    monday: [],
-    tuesday: [],
-    wednesday: [],
-    thursday: [],
-    friday: [],
-    saturday: [],
-    sunday: []
-  };
+  const result = emptyWeekBlocks();
   for (const day of DAYS_OF_WEEK) {
     const valid = blocksByDay[day].filter((b2) => b2.endMinutes > b2.startMinutes);
     valid.sort((a2, b2) => a2.startMinutes - b2.startMinutes);
@@ -918,16 +1025,16 @@ function convertToHABlocks(blocksByDay) {
         ...block.originalData || {},
         hvac_mode: block.hvac_mode
       };
-      if (block.hvac_mode === "heat_cool") {
+      if (block.hvac_mode === HvacMode.HEAT_COOL) {
         dataPayload.heat_to = block.heat_to;
         dataPayload.cool_to = block.cool_to;
-      } else if (block.hvac_mode === "heat") {
+      } else if (block.hvac_mode === HvacMode.HEAT) {
         dataPayload.heat_to = block.heat_to;
         delete dataPayload.cool_to;
-      } else if (block.hvac_mode === "cool") {
+      } else if (block.hvac_mode === HvacMode.COOL) {
         dataPayload.cool_to = block.cool_to;
         delete dataPayload.heat_to;
-      } else if (block.hvac_mode === "off") {
+      } else if (block.hvac_mode === HvacMode.OFF) {
         delete dataPayload.heat_to;
         delete dataPayload.cool_to;
       }
@@ -991,7 +1098,7 @@ const _PresetDialog = class _PresetDialog extends i {
     this.minDeadband = 2;
     this.minTemp = 45;
     this.maxTemp = 85;
-    this.currentMode = "heat_cool";
+    this.currentMode = HvacMode.HEAT_COOL;
     this.heatTo = 68;
     this.coolTo = 74;
     this.splitMinute = 720;
@@ -1029,19 +1136,28 @@ const _PresetDialog = class _PresetDialog extends i {
   }
   handleSetMode(mode) {
     this.currentMode = mode;
+    if (mode === HvacMode.HEAT_COOL && this.coolTo < this.heatTo + this.minDeadband) {
+      const desiredCool = this.heatTo + this.minDeadband;
+      if (desiredCool <= this.maxTemp) {
+        this.coolTo = desiredCool;
+      } else {
+        this.coolTo = this.maxTemp;
+        this.heatTo = Math.max(this.minTemp, this.maxTemp - this.minDeadband);
+      }
+    }
   }
   stepHeat(delta) {
     const next = this.heatTo + delta;
-    if (next < this.minTemp) return;
-    if (this.currentMode === "heat_cool" && next > this.coolTo - this.minDeadband) {
+    if (next < this.minTemp || next > this.maxTemp) return;
+    if (this.currentMode === HvacMode.HEAT_COOL && next > this.coolTo - this.minDeadband) {
       return;
     }
     this.heatTo = next;
   }
   stepCool(delta) {
     const next = this.coolTo + delta;
-    if (next > this.maxTemp) return;
-    if (this.currentMode === "heat_cool" && next < this.heatTo + this.minDeadband) {
+    if (next < this.minTemp || next > this.maxTemp) return;
+    if (this.currentMode === HvacMode.HEAT_COOL && next < this.heatTo + this.minDeadband) {
       return;
     }
     this.coolTo = next;
@@ -1597,6 +1713,110 @@ __decorateClass$6([
 if (!customElements.get("preset-dialog")) {
   customElements.define("preset-dialog", PresetDialog);
 }
+const sharedEditorStyles = i$3`
+  :host {
+    display: block;
+    font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif);
+    color: var(--primary-text-color, #e1e7ec);
+  }
+
+  .editor-container {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 12px 4px;
+  }
+
+  .form-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .form-label {
+    font-size: 0.88rem;
+    font-weight: 500;
+    color: var(--secondary-text-color, #9ca3af);
+  }
+
+  .form-input,
+  .form-select {
+    background: var(--input-idle-line-color, rgba(255, 255, 255, 0.08));
+    color: var(--primary-text-color, #ffffff);
+    border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.15));
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 0.92rem;
+    box-sizing: border-box;
+    width: 100%;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .form-input:focus,
+  .form-select:focus {
+    border-color: var(--primary-color, #38bdf8);
+  }
+
+  .form-select {
+    color-scheme: dark;
+  }
+  .form-select optgroup {
+    background: var(--card-background-color, var(--ha-card-background, #1e293b));
+    color: var(--secondary-text-color, #9ca3af);
+  }
+  .form-select option {
+    background: var(--card-background-color, var(--ha-card-background, #1e293b));
+    color: var(--primary-text-color, #ffffff);
+  }
+
+  .checkbox-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
+    border-radius: 8px;
+    padding: 12px;
+  }
+
+  .checkbox-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    font-size: 0.88rem;
+    color: var(--primary-text-color, #f1f5f9);
+  }
+
+  .checkbox-item input[type='checkbox'] {
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+    accent-color: var(--primary-color, #38bdf8);
+  }
+
+  .section-title {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--primary-color, #38bdf8);
+    margin-top: 4px;
+  }
+
+  .helper-text {
+    font-size: 0.75rem;
+    color: var(--secondary-text-color, #9ca3af);
+  }
+`;
+function fireConfigChanged(target, config) {
+  target.dispatchEvent(
+    new CustomEvent("config-changed", {
+      detail: { config },
+      bubbles: true,
+      composed: true
+    })
+  );
+}
 var __defProp$5 = Object.defineProperty;
 var __decorateClass$5 = (decorators, target, key, kind) => {
   var result = void 0;
@@ -1622,13 +1842,7 @@ const _SchedulePresetCardEditor = class _SchedulePresetCardEditor extends i {
       ...this._config,
       [key]: value
     };
-    this.dispatchEvent(
-      new CustomEvent("config-changed", {
-        detail: { config: this._config },
-        bubbles: true,
-        composed: true
-      })
-    );
+    fireConfigChanged(this, this._config);
   }
   render() {
     var _a2;
@@ -1641,7 +1855,6 @@ const _SchedulePresetCardEditor = class _SchedulePresetCardEditor extends i {
     }).sort();
     return b`
       <div class="editor-container">
-        <!-- Target Schedule Entity -->
         <div class="form-row">
           <label class="form-label">Default Schedule Entity (optional)</label>
           <select
@@ -1652,7 +1865,9 @@ const _SchedulePresetCardEditor = class _SchedulePresetCardEditor extends i {
             <option value="">(All schedules selectable in card)</option>
             ${scheduleEntities.map((id) => {
       var _a3, _b, _c;
-      const friendlyName = ((_c = (_b = (_a3 = this.hass) == null ? void 0 : _a3.states[id]) == null ? void 0 : _b.attributes) == null ? void 0 : _c.friendly_name) || id;
+      const friendlyName = String(
+        ((_c = (_b = (_a3 = this.hass) == null ? void 0 : _a3.states[id]) == null ? void 0 : _b.attributes) == null ? void 0 : _c.friendly_name) || id
+      );
       return b`
                 <option value=${id} ?selected=${this._config.entity === id}>
                   ${friendlyName} (${id})
@@ -1660,12 +1875,11 @@ const _SchedulePresetCardEditor = class _SchedulePresetCardEditor extends i {
               `;
     })}
           </select>
-          <span style="font-size: 0.75rem; color: var(--secondary-text-color, #9ca3af);">
+          <span class="helper-text">
             Note: Only UI-created schedules are shown. YAML-defined schedules are static and not editable via GUI.
           </span>
         </div>
 
-        <!-- Card Title -->
         <div class="form-row">
           <label class="form-label">Card Title (optional)</label>
           <input
@@ -1677,9 +1891,7 @@ const _SchedulePresetCardEditor = class _SchedulePresetCardEditor extends i {
           />
         </div>
 
-        <!-- Settings Grid -->
         <div class="form-grid">
-          <!-- Temperature Unit -->
           <div class="form-row">
             <label class="form-label">Temperature Unit</label>
             <div class="unit-selector">
@@ -1687,31 +1899,38 @@ const _SchedulePresetCardEditor = class _SchedulePresetCardEditor extends i {
                 type="button"
                 class="unit-btn ${this._config.temperature_unit !== "°C" ? "active" : ""}"
                 @click=${() => this._valueChanged("temperature_unit", "°F")}
-              >°F</button>
+              >
+                °F
+              </button>
               <button
                 type="button"
                 class="unit-btn ${this._config.temperature_unit === "°C" ? "active" : ""}"
                 @click=${() => this._valueChanged("temperature_unit", "°C")}
-              >°C</button>
+              >
+                °C
+              </button>
             </div>
           </div>
 
-          <!-- Time Step Size -->
           <div class="form-row">
             <label class="form-label">Snapping Interval</label>
             <select
               class="form-select"
               .value=${String(this._config.step_size || 15)}
-              @change=${(e2) => this._valueChanged("step_size", parseInt(e2.target.value, 10))}
+              @change=${(e2) => this._valueChanged(
+      "step_size",
+      parseInt(e2.target.value, 10)
+    )}
             >
-              <option value="15" ?selected=${(this._config.step_size || 15) === 15}>15 Minutes</option>
+              <option value="15" ?selected=${(this._config.step_size || 15) === 15}>
+                15 Minutes
+              </option>
               <option value="30" ?selected=${this._config.step_size === 30}>30 Minutes</option>
               <option value="60" ?selected=${this._config.step_size === 60}>60 Minutes</option>
             </select>
           </div>
         </div>
 
-        <!-- Minimum Deadband -->
         <div class="form-row">
           <label class="form-label">Min Deadband Between Heat & Cool</label>
           <input
@@ -1721,100 +1940,50 @@ const _SchedulePresetCardEditor = class _SchedulePresetCardEditor extends i {
             max="15"
             step="1"
             .value=${String(this._config.min_deadband ?? 2)}
-            @input=${(e2) => this._valueChanged("min_deadband", parseFloat(e2.target.value) || 0)}
+            @input=${(e2) => this._valueChanged(
+      "min_deadband",
+      parseFloat(e2.target.value) || 0
+    )}
           />
         </div>
       </div>
     `;
   }
 };
-_SchedulePresetCardEditor.styles = i$3`
-    :host {
-      display: block;
-      font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif);
-      color: var(--primary-text-color, #e1e7ec);
-    }
+_SchedulePresetCardEditor.styles = [
+  sharedEditorStyles,
+  i$3`
+      .form-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
 
-    .editor-container {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      padding: 12px 4px;
-    }
+      .unit-selector {
+        display: flex;
+        border-radius: 8px;
+        overflow: hidden;
+        border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.15));
+      }
 
-    .form-row {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
+      .unit-btn {
+        flex: 1;
+        padding: 8px 12px;
+        background: rgba(255, 255, 255, 0.05);
+        border: none;
+        color: var(--secondary-text-color, #9ca3af);
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 0.9rem;
+        transition: all 0.15s;
+      }
 
-    .form-label {
-      font-size: 0.88rem;
-      font-weight: 500;
-      color: var(--secondary-text-color, #9ca3af);
-    }
-
-    .form-input,
-    .form-select {
-      background: var(--input-idle-line-color, rgba(255, 255, 255, 0.08));
-      color: var(--primary-text-color, #ffffff);
-      border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.15));
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-size: 0.92rem;
-      box-sizing: border-box;
-      width: 100%;
-      outline: none;
-      transition: border-color 0.15s;
-    }
-
-    .form-input:focus,
-    .form-select:focus {
-      border-color: var(--primary-color, #38bdf8);
-    }
-
-    .form-select {
-      color-scheme: dark;
-    }
-    .form-select optgroup {
-      background: var(--card-background-color, var(--ha-card-background, #1e293b));
-      color: var(--secondary-text-color, #9ca3af);
-    }
-    .form-select option {
-      background: var(--card-background-color, var(--ha-card-background, #1e293b));
-      color: var(--primary-text-color, #ffffff);
-    }
-
-    .form-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 14px;
-    }
-
-    .unit-selector {
-      display: flex;
-      border-radius: 8px;
-      overflow: hidden;
-      border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.15));
-    }
-
-    .unit-btn {
-      flex: 1;
-      padding: 8px 12px;
-      background: rgba(255, 255, 255, 0.05);
-      border: none;
-      color: var(--secondary-text-color, #9ca3af);
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 0.9rem;
-      transition: all 0.15s;
-    }
-
-    .unit-btn.active {
-      background: var(--primary-color, #38bdf8);
-      color: #0f172a;
-    }
-  `;
+      .unit-btn.active {
+        background: var(--primary-color, #38bdf8);
+        color: #0f172a;
+      }
+    `
+];
 let SchedulePresetCardEditor = _SchedulePresetCardEditor;
 __decorateClass$5([
   n2({ attribute: false })
@@ -1839,26 +2008,30 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
     super(...arguments);
     this.schedules = [];
     this.selectedScheduleId = "";
-    this.blocksByDay = {
-      monday: [],
-      tuesday: [],
-      wednesday: [],
-      thursday: [],
-      friday: [],
-      saturday: [],
-      sunday: []
-    };
+    this.blocksByDay = emptyWeekBlocks();
     this.activeEditingBlock = null;
     this.isSaving = false;
     this.isYamlSchedule = false;
     this.isCompact = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(max-width: 768px)").matches || window.matchMedia("(pointer: coarse) and (max-width: 1024px)").matches : false;
     this.isEditMode = false;
     this.isForeign = false;
+    this.todayIndex = getTodayIndex();
     this.dragAction = null;
     this.lastDragEndTime = 0;
     this._lastLoadedScheduleHash = "";
     this._lastScheduleStatesSig = "";
     this._hasInitialSync = false;
+    this._handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        this._checkDayRollover();
+      }
+    };
+  }
+  _checkDayRollover() {
+    const current = getTodayIndex();
+    if (current !== this.todayIndex) {
+      this.todayIndex = current;
+    }
   }
   setConfig(config) {
     if (!config) {
@@ -1891,6 +2064,11 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
   connectedCallback() {
     var _a2;
     super.connectedCallback();
+    this._checkDayRollover();
+    this._dayRolloverTimer = setInterval(() => this._checkDayRollover(), 6e4);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this._handleVisibilityChange);
+    }
     try {
       const savedCompact = localStorage.getItem("schedule-preset-card-compact");
       if (savedCompact !== null) {
@@ -1902,7 +2080,7 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
       }
     } catch {
     }
-    this._unsubscribeSync = subscribeScheduleUpdates((scheduleId) => {
+    this._unsubscribeSync = subscribeScheduleUpdates(() => {
       this.syncFromHass(true);
     });
   }
@@ -1916,6 +2094,13 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
       clearInterval(this._heartbeatTimer);
       this._heartbeatTimer = void 0;
     }
+    if (this._dayRolloverTimer) {
+      clearInterval(this._dayRolloverTimer);
+      this._dayRolloverTimer = void 0;
+    }
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this._handleVisibilityChange);
+    }
     if (this.isEditMode) {
       this.sendLockSignal(false);
     }
@@ -1925,9 +2110,11 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
     if (!this.hass || !this.selectedScheduleId) return;
     const action = acquire ? "acquire_schedule_lock" : "release_schedule_lock";
     if (!((_b = (_a2 = this.hass.services) == null ? void 0 : _a2.hvac_fusion) == null ? void 0 : _b[action])) return;
-    this.hass.callService("hvac_fusion", action, {
+    void this.hass.callService("hvac_fusion", action, {
       schedule_id: this.selectedScheduleId,
       ...acquire ? { duration: 300 } : {}
+    }).catch((err) => {
+      console.warn(`[schedule-preset-card] Failed to ${action}:`, err);
     });
   }
   toggleEditMode() {
@@ -2090,7 +2277,7 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
     const ratio = Math.max(0, Math.min(1, currentY / rect.height));
     const stepSize = this.config.step_size || 15;
     const currentMinute = snapMinutes(ratio * 1440, stepSize);
-    const { type, blockId, abuttingBlockId, initialMinute } = this.dragAction;
+    const { type, blockId, abuttingBlockId } = this.dragAction;
     const blockList = this.blocksByDay[day];
     if (type === "create") {
       if (!this.dragAction.hasDragged) return;
@@ -2099,31 +2286,25 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
       return;
     }
     const currentBlock = blockList.find((b2) => b2.id === blockId);
-    if (!currentBlock) return;
+    if (!currentBlock || !blockId) return;
     if (type === "resize-start") {
       const nextStart = Math.min(currentBlock.endMinutes - stepSize, Math.max(0, currentMinute));
       this.dragAction.currentMinute = nextStart;
       if (nextStart !== currentBlock.startMinutes) {
-        currentBlock.startMinutes = nextStart;
-        if (abuttingBlockId) {
-          const neighbor = blockList.find((b2) => b2.id === abuttingBlockId);
-          if (neighbor) {
-            neighbor.endMinutes = nextStart;
-          }
-        }
+        this.blocksByDay = {
+          ...this.blocksByDay,
+          [day]: resizeBlockInDay(blockList, blockId, "resize-start", nextStart, abuttingBlockId)
+        };
       }
       this.requestUpdate();
     } else if (type === "resize-end") {
       const nextEnd = Math.max(currentBlock.startMinutes + stepSize, Math.min(1440, currentMinute));
       this.dragAction.currentMinute = nextEnd;
       if (nextEnd !== currentBlock.endMinutes) {
-        currentBlock.endMinutes = nextEnd;
-        if (abuttingBlockId) {
-          const neighbor = blockList.find((b2) => b2.id === abuttingBlockId);
-          if (neighbor) {
-            neighbor.startMinutes = nextEnd;
-          }
-        }
+        this.blocksByDay = {
+          ...this.blocksByDay,
+          [day]: resizeBlockInDay(blockList, blockId, "resize-end", nextEnd, abuttingBlockId)
+        };
       }
       this.requestUpdate();
     }
@@ -2139,7 +2320,6 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
         if (existing) {
           this.activeEditingBlock = existing;
         } else {
-          this.config.step_size || 15;
           const newStart = initialMinute;
           const newEnd = Math.min(1440, newStart + 60);
           const newBlock = {
@@ -2147,13 +2327,15 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
             day,
             startMinutes: newStart,
             endMinutes: newEnd,
-            hvac_mode: "heat_cool",
+            hvac_mode: HvacMode.HEAT_COOL,
             heat_to: 68,
             cool_to: 74
           };
           this.blocksByDay = {
             ...this.blocksByDay,
-            [day]: [...this.blocksByDay[day], newBlock].sort((a2, b2) => a2.startMinutes - b2.startMinutes)
+            [day]: [...this.blocksByDay[day], newBlock].sort(
+              (a2, b2) => a2.startMinutes - b2.startMinutes
+            )
           };
           this.activeEditingBlock = newBlock;
         }
@@ -2162,7 +2344,10 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
         const curMin = this.dragAction.currentMinute ?? initialMinute;
         const start = Math.min(initialMinute, curMin);
         const end = Math.max(start + stepSize, Math.max(initialMinute, curMin));
-        this.carveAndInsertBlock(day, start, Math.min(1440, end));
+        this.blocksByDay = {
+          ...this.blocksByDay,
+          [day]: carveBlockIntoDay(this.blocksByDay[day], day, start, Math.min(1440, end))
+        };
       }
     }
     if (hasDragged) {
@@ -2171,72 +2356,11 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
     this.dragAction = null;
     this.saveCurrentSchedule();
   }
-  carveAndInsertBlock(day, carveStart, carveEnd) {
-    const blockList = this.blocksByDay[day];
-    const nextBlocks = [];
-    const intersected = blockList.find(
-      (b2) => b2.startMinutes < carveEnd && b2.endMinutes > carveStart
-    );
-    for (const b2 of blockList) {
-      if (b2.endMinutes <= carveStart || b2.startMinutes >= carveEnd) {
-        nextBlocks.push(b2);
-      } else if (b2.startMinutes < carveStart && b2.endMinutes > carveEnd) {
-        nextBlocks.push({
-          ...b2,
-          id: `${b2.day}_block_${Date.now()}_left`,
-          endMinutes: carveStart
-        });
-        nextBlocks.push({
-          ...b2,
-          id: `${b2.day}_block_${Date.now()}_right`,
-          startMinutes: carveEnd
-        });
-      } else if (b2.startMinutes < carveStart && b2.endMinutes > carveStart && b2.endMinutes <= carveEnd) {
-        nextBlocks.push({
-          ...b2,
-          endMinutes: carveStart
-        });
-      } else if (b2.startMinutes >= carveStart && b2.startMinutes < carveEnd && b2.endMinutes > carveEnd) {
-        nextBlocks.push({
-          ...b2,
-          startMinutes: carveEnd
-        });
-      }
-    }
-    const newBlock = {
-      id: `${day}_block_${Date.now()}`,
-      day,
-      startMinutes: carveStart,
-      endMinutes: carveEnd,
-      hvac_mode: (intersected == null ? void 0 : intersected.hvac_mode) || "heat_cool",
-      heat_to: (intersected == null ? void 0 : intersected.heat_to) ?? 68,
-      cool_to: (intersected == null ? void 0 : intersected.cool_to) ?? 74
-    };
-    nextBlocks.push(newBlock);
-    nextBlocks.sort((a2, b2) => a2.startMinutes - b2.startMinutes);
-    this.blocksByDay = {
-      ...this.blocksByDay,
-      [day]: nextBlocks
-    };
-  }
   handleSplitBlock(e2) {
     const { blockId, day, splitMinute } = e2.detail;
-    const blockList = this.blocksByDay[day];
-    const index = blockList.findIndex((b2) => b2.id === blockId);
-    if (index === -1) return;
-    const original = blockList[index];
-    const originalEnd = original.endMinutes;
-    original.endMinutes = splitMinute;
-    const secondPiece = {
-      ...original,
-      id: `${day}_block_${Date.now()}`,
-      startMinutes: splitMinute,
-      endMinutes: originalEnd
-    };
-    const nextList = [...blockList, secondPiece].sort((a2, b2) => a2.startMinutes - b2.startMinutes);
     this.blocksByDay = {
       ...this.blocksByDay,
-      [day]: nextList
+      [day]: splitBlockInDay(this.blocksByDay[day], blockId, day, splitMinute)
     };
     this.activeEditingBlock = null;
     this.saveCurrentSchedule();
@@ -2264,22 +2388,7 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
   }
   handleCopyBlockTo(e2) {
     const { block, target } = e2.detail;
-    const targetDays = target === "weekdays" ? ["monday", "tuesday", "wednesday", "thursday", "friday"] : target === "weekend" ? ["saturday", "sunday"] : DAYS_OF_WEEK;
-    const nextBlocks = { ...this.blocksByDay };
-    for (const day of targetDays) {
-      const copy = {
-        ...block,
-        id: `${day}_block_${Date.now()}_${Math.random()}`,
-        day
-      };
-      nextBlocks[day] = [
-        ...nextBlocks[day].filter(
-          (b2) => !(b2.startMinutes < copy.endMinutes && b2.endMinutes > copy.startMinutes)
-        ),
-        copy
-      ].sort((a2, b2) => a2.startMinutes - b2.startMinutes);
-    }
-    this.blocksByDay = nextBlocks;
+    this.blocksByDay = copyBlockToDays(this.blocksByDay, block, target);
     this.activeEditingBlock = null;
     this.saveCurrentSchedule();
   }
@@ -2311,8 +2420,22 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
     }
     return lines;
   }
+  renderResizeHandles(block) {
+    return b`
+      <div
+        class="resize-handle top"
+        @click=${(e2) => e2.stopPropagation()}
+        @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-start")}
+      ></div>
+      <div
+        class="resize-handle bottom"
+        @click=${(e2) => e2.stopPropagation()}
+        @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-end")}
+      ></div>
+    `;
+  }
   renderBlockCell(block) {
-    const trackHeightPx = this.isCompact ? 348 : 548;
+    const trackHeightPx = this.isCompact ? 248 : 548;
     const startPct = block.startMinutes / 1440 * 100;
     const duration = block.endMinutes - block.startMinutes;
     const heightPct = duration / 1440 * 100;
@@ -2322,35 +2445,25 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
     const coolColor = getCoolColor(block.cool_to, unit);
     const heatText = getHeatTextColor(block.heat_to, unit);
     const coolText = getCoolTextColor(block.cool_to, unit);
-    const tooltip = block.hvac_mode === "heat_cool" ? `Dual: Heat ${block.heat_to}°, Cool ${block.cool_to}° (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})` : block.hvac_mode === "heat" ? `Heat: ${block.heat_to}° (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})` : block.hvac_mode === "cool" ? `Cool: ${block.cool_to}° (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})` : `Off (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})`;
+    const tooltip = formatBlockTooltip(block);
     const estimatedWidthPx = 60;
     const orientation = getSplitOrientation(estimatedWidthPx, heightPx);
     if (block.isGeneric) {
-      const genericTooltip = `Non-Climate Block: No HVAC targets (${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)})`;
       return b`
         <div
           class="schedule-cell cell-generic"
           style="top: ${startPct}%; height: ${heightPct}%;"
-          title=${genericTooltip}
+          title=${tooltip}
           @click=${(e2) => this.handleBlockClick(e2, block)}
         >
           <div class="generic-cell-content">
             ${heightPx >= 28 ? "No HVAC" : ""}
           </div>
-          <div
-            class="resize-handle top"
-            @click=${(e2) => e2.stopPropagation()}
-            @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-start")}
-          ></div>
-          <div
-            class="resize-handle bottom"
-            @click=${(e2) => e2.stopPropagation()}
-            @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-end")}
-          ></div>
+          ${this.renderResizeHandles(block)}
         </div>
       `;
     }
-    if (block.hvac_mode === "off") {
+    if (block.hvac_mode === HvacMode.OFF) {
       return b`
         <div
           class="schedule-cell cell-off"
@@ -2359,20 +2472,11 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
           @click=${(e2) => this.handleBlockClick(e2, block)}
         >
           ${heightPx >= 28 ? "Off" : ""}
-          <div
-            class="resize-handle top"
-            @click=${(e2) => e2.stopPropagation()}
-            @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-start")}
-          ></div>
-          <div
-            class="resize-handle bottom"
-            @click=${(e2) => e2.stopPropagation()}
-            @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-end")}
-          ></div>
+          ${this.renderResizeHandles(block)}
         </div>
       `;
     }
-    if (block.hvac_mode === "heat") {
+    if (block.hvac_mode === HvacMode.HEAT) {
       return b`
         <div
           class="schedule-cell"
@@ -2383,20 +2487,11 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
           <div style="flex: 1; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.78rem;">
             ${heightPx >= 20 ? `${block.heat_to}°` : ""}
           </div>
-          <div
-            class="resize-handle top"
-            @click=${(e2) => e2.stopPropagation()}
-            @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-start")}
-          ></div>
-          <div
-            class="resize-handle bottom"
-            @click=${(e2) => e2.stopPropagation()}
-            @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-end")}
-          ></div>
+          ${this.renderResizeHandles(block)}
         </div>
       `;
     }
-    if (block.hvac_mode === "cool") {
+    if (block.hvac_mode === HvacMode.COOL) {
       return b`
         <div
           class="schedule-cell"
@@ -2407,16 +2502,7 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
           <div style="flex: 1; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.78rem;">
             ${heightPx >= 20 ? `${block.cool_to}°` : ""}
           </div>
-          <div
-            class="resize-handle top"
-            @click=${(e2) => e2.stopPropagation()}
-            @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-start")}
-          ></div>
-          <div
-            class="resize-handle bottom"
-            @click=${(e2) => e2.stopPropagation()}
-            @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-end")}
-          ></div>
+          ${this.renderResizeHandles(block)}
         </div>
       `;
     }
@@ -2429,34 +2515,21 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
         @click=${(e2) => this.handleBlockClick(e2, block)}
       >
         ${isStacked ? b`
-              <!-- Top band: Cooling -->
               <div class="cool-band" style="background-color: ${coolColor}; color: ${coolText};">
                 ${heightPx >= 48 ? `${block.cool_to}°` : ""}
               </div>
-              <!-- Bottom band: Heating -->
               <div class="heat-band" style="background-color: ${heatColor}; color: ${heatText};">
                 ${heightPx >= 48 ? `${block.heat_to}°` : ""}
               </div>
             ` : b`
-              <!-- Rotated Side-by-side for short duration blocks -->
-              <!-- Left band: Heating -->
               <div class="heat-band" style="background-color: ${heatColor}; color: ${heatText};">
                 ${heightPx >= 16 ? `${block.heat_to}°` : ""}
               </div>
-              <!-- Right band: Cooling -->
               <div class="cool-band" style="background-color: ${coolColor}; color: ${coolText};">
                 ${heightPx >= 16 ? `${block.cool_to}°` : ""}
               </div>
             `}
-
-        <div
-          class="resize-handle top"
-          @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-start")}
-        ></div>
-        <div
-          class="resize-handle bottom"
-          @pointerdown=${(e2) => this.handleResizePointerDown(e2, block, "resize-end")}
-        ></div>
+        ${this.renderResizeHandles(block)}
       </div>
     `;
   }
@@ -2464,8 +2537,7 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
     var _a2, _b;
     const title = ((_a2 = this.config) == null ? void 0 : _a2.title) || "Climate Schedule";
     const currentScheduleName = ((_b = this.schedules.find((s2) => s2.id === this.selectedScheduleId)) == null ? void 0 : _b.name) || this.selectedScheduleId || "Schedule";
-    const todayIndex = ((/* @__PURE__ */ new Date()).getDay() + 6) % 7;
-    const todayKey = DAYS_OF_WEEK[todayIndex];
+    const todayKey = DAYS_OF_WEEK[this.todayIndex];
     return b`
       <ha-card>
         <!-- Header -->
@@ -2530,13 +2602,11 @@ const _SchedulePresetCard = class _SchedulePresetCard extends i {
         <div class="timeline-container ${this.isCompact ? "compact" : ""} ${this.isEditMode ? "editing" : ""}">
           <!-- Time Axis -->
           <div class="time-axis">
-            ${(this.isCompact ? [0, 4, 8, 12, 16, 20, 24] : [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]).map((hour) => {
-      return b`
-                <div class="time-tick" style="top: calc(32px + (100% - 32px) * ${hour / 24});">
-                  ${String(hour).padStart(2, "0")}:00
-                </div>
-              `;
-    })}
+            ${(this.isCompact ? [0, 4, 8, 12, 16, 20, 24] : [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]).map((hour) => b`
+              <div class="time-tick" style="top: calc(32px + (100% - 32px) * ${hour / 24});">
+                ${String(hour).padStart(2, "0")}:00
+              </div>
+            `)}
           </div>
 
           <!-- Day Columns -->
@@ -2728,19 +2798,6 @@ _SchedulePresetCard.styles = i$3`
       font-weight: normal;
     }
 
-    .non-climate-notice {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.78rem;
-      color: #cbd5e1;
-      background: rgba(100, 116, 139, 0.2);
-      border: 1px solid rgba(148, 163, 184, 0.3);
-      border-radius: 6px;
-      padding: 6px 10px;
-      margin-top: 10px;
-    }
-
     .edit-toggle-btn {
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid rgba(255, 255, 255, 0.12);
@@ -2784,12 +2841,6 @@ _SchedulePresetCard.styles = i$3`
 
     .timeline-container.editing {
       border-color: rgba(56, 189, 248, 0.45);
-    }
-    .timeline-container.editing .timeline-block {
-      cursor: pointer;
-    }
-    .timeline-container:not(.editing) .timeline-block {
-      cursor: default;
     }
     .timeline-container:not(.editing) .resize-handle {
       display: none;
@@ -3175,16 +3226,88 @@ __decorateClass$4([
 __decorateClass$4([
   r()
 ], SchedulePresetCard.prototype, "isForeign");
+__decorateClass$4([
+  r()
+], SchedulePresetCard.prototype, "todayIndex");
 if (!customElements.get("schedule-preset-card")) {
   customElements.define("schedule-preset-card", SchedulePresetCard);
 }
-window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "schedule-preset-card",
-  name: "Climate Preset Schedule Card",
-  description: "Visual 7-day schedule editor for climate dual-setpoints and native HA schedule entities.",
-  preview: true
-});
+const diagnosticsStyles = i$3`
+  .diagnostics-section {
+    border-top: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
+    padding-top: 8px;
+  }
+
+  .diagnostics-toggle-btn {
+    width: 100%;
+    background: none;
+    border: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 2px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--secondary-text-color, #94a3b8);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .diagnostics-toggle-btn:hover {
+    color: var(--primary-text-color, #ffffff);
+  }
+
+  .diagnostics-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    animation: fadeIn 0.15s ease-in-out;
+  }
+
+  @keyframes fadeIn {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .diag-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .diag-pill {
+    display: inline-flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    padding: 4px 9px;
+    font-size: 0.76rem;
+    line-height: 1.3;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .diag-label {
+    color: var(--secondary-text-color, #94a3b8);
+    font-weight: 500;
+  }
+
+  .diag-value {
+    font-weight: 600;
+    color: var(--primary-text-color, #f1f5f9);
+    word-break: break-word;
+  }
+`;
 var __defProp$3 = Object.defineProperty;
 var __decorateClass$3 = (decorators, target, key, kind) => {
   var result = void 0;
@@ -3194,6 +3317,32 @@ var __decorateClass$3 = (decorators, target, key, kind) => {
   if (result) __defProp$3(target, key, result);
   return result;
 };
+const AVAILABLE_STATUS_DIAGNOSTICS = [
+  { key: "phase", label: "System Phase (Plateau Maintenance / Recovery / Ventilation)" },
+  { key: "active_producer", label: "Active Producer (e.g. Heat Pump, Boiler)" },
+  { key: "rapid_recovery", label: "Rapid Recovery (All-sources recovery override status)" },
+  {
+    key: "economic_crossover_temp",
+    label: "Economic Crossover Temp (Per-space HP/boiler break-even)"
+  },
+  {
+    key: "temp_confidence_range",
+    label: "Temperature Confidence Range (Uncertainty bounds & degraded alert)"
+  },
+  {
+    key: "physical_temperature",
+    label: "Space Average Temperature (Average across rooms without occupancy weighting)"
+  },
+  {
+    key: "temp_sensor_contributions",
+    label: "Temperature Sensor Contributions (Grouped-by-room sensor weights)"
+  },
+  { key: "explanation", label: "Dispatch Explanation (Live explanation string from coordinator)" },
+  { key: "window_open", label: "Window / Door Interlock (Open vs Closed)" },
+  { key: "active_delivery_units", label: "Active Delivery Units (Indoor heads / hydronic loops)" },
+  { key: "cycling_emitters", label: "Cycling Emitters (Emitters clamped by limit hysteresis)" },
+  { key: "in_recovery", label: "Setback Recovery State" }
+];
 const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
   setConfig(config) {
     this._config = {
@@ -3212,22 +3361,11 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
       ...this._config,
       [key]: value
     };
-    this.dispatchEvent(
-      new CustomEvent("config-changed", {
-        detail: { config: this._config },
-        bubbles: true,
-        composed: true
-      })
-    );
+    fireConfigChanged(this, this._config);
   }
   _toggleDiagnosticAttribute(attrKey, checked) {
     const current = this._config.diagnostic_attributes || DEFAULT_STATUS_DIAGNOSTICS;
-    let next;
-    if (checked) {
-      next = current.includes(attrKey) ? [...current] : [...current, attrKey];
-    } else {
-      next = current.filter((k2) => k2 !== attrKey);
-    }
+    const next = checked ? current.includes(attrKey) ? [...current] : [...current, attrKey] : current.filter((k2) => k2 !== attrKey);
     this._valueChanged("diagnostic_attributes", next);
   }
   render() {
@@ -3237,7 +3375,6 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
     const selectedAttrs = this._config.diagnostic_attributes || DEFAULT_STATUS_DIAGNOSTICS;
     return b`
       <div class="editor-container">
-        <!-- Target Climate Entity -->
         <div class="form-row">
           <label class="form-label">Space Climate Entity (Required)</label>
           <select
@@ -3249,7 +3386,7 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
             ${climateEntities.map((id) => {
       var _a3, _b, _c;
       const stateObj = (_a3 = this.hass) == null ? void 0 : _a3.states[id];
-      const friendlyName = ((_b = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _b.friendly_name) || id;
+      const friendlyName = String(((_b = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _b.friendly_name) || id);
       const isHvacFusion = ((_c = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _c.current_boost) !== void 0;
       return b`
                 <option value=${id} ?selected=${this._config.entity === id}>
@@ -3258,12 +3395,11 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
               `;
     })}
           </select>
-          <span style="font-size: 0.75rem; color: var(--secondary-text-color, #9ca3af);">
+          <span class="helper-text">
             Bound space entity (e.g. climate.living_room_space).
           </span>
         </div>
 
-        <!-- Custom Card Title -->
         <div class="form-row">
           <label class="form-label">Card Title (optional override)</label>
           <input
@@ -3275,7 +3411,6 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
           />
         </div>
 
-        <!-- Section 1 & 2 & 3 Visibility Toggles -->
         <div class="form-row">
           <span class="section-title">Card Sections</span>
           <div class="checkbox-group">
@@ -3308,156 +3443,29 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
           </div>
         </div>
 
-        <!-- Space Diagnostics Attributes Checklist -->
         ${this._config.show_diagnostics !== false ? b`
               <div class="form-row">
                 <span class="section-title">Space Diagnostic Attributes to Display</span>
                 <div class="checkbox-group">
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("phase")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "phase",
-      e2.target.checked
+                  ${AVAILABLE_STATUS_DIAGNOSTICS.map(
+      (attr) => b`
+                      <label class="checkbox-item">
+                        <input
+                          type="checkbox"
+                          ?checked=${selectedAttrs.includes(attr.key)}
+                          @change=${(e2) => this._toggleDiagnosticAttribute(
+        attr.key,
+        e2.target.checked
+      )}
+                        />
+                        <span>${attr.label}</span>
+                      </label>
+                    `
     )}
-                    />
-                    <span>System Phase (Plateau Maintenance / Recovery / Ventilation)</span>
-                  </label>
 
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("active_producer")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "active_producer",
-      e2.target.checked
-    )}
-                    />
-                    <span>Active Producer (e.g. Heat Pump, Boiler)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("rapid_recovery")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "rapid_recovery",
-      e2.target.checked
-    )}
-                    />
-                    <span>Rapid Recovery (All-sources recovery override status)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("economic_crossover_temp")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "economic_crossover_temp",
-      e2.target.checked
-    )}
-                    />
-                    <span>Economic Crossover Temp (Per-space HP/boiler break-even)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("temp_confidence_range")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "temp_confidence_range",
-      e2.target.checked
-    )}
-                    />
-                    <span>Temperature Confidence Range (Uncertainty bounds & degraded alert)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("physical_temperature")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "physical_temperature",
-      e2.target.checked
-    )}
-                    />
-                    <span>Space Average Temperature (Average across rooms without occupancy weighting)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("temp_sensor_contributions")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "temp_sensor_contributions",
-      e2.target.checked
-    )}
-                    />
-                    <span>Temperature Sensor Contributions (Grouped-by-room sensor weights)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("explanation")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "explanation",
-      e2.target.checked
-    )}
-                    />
-                    <span>Dispatch Explanation (Live explanation string from coordinator)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("window_open")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "window_open",
-      e2.target.checked
-    )}
-                    />
-                    <span>Window / Door Interlock (Open vs Closed)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("active_delivery_units")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "active_delivery_units",
-      e2.target.checked
-    )}
-                    />
-                    <span>Active Delivery Units (Indoor heads / hydronic loops)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("cycling_emitters")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "cycling_emitters",
-      e2.target.checked
-    )}
-                    />
-                    <span>Cycling Emitters (Emitters clamped by limit hysteresis)</span>
-                  </label>
-
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      ?checked=${selectedAttrs.includes("in_recovery")}
-                      @change=${(e2) => this._toggleDiagnosticAttribute(
-      "in_recovery",
-      e2.target.checked
-    )}
-                    />
-                    <span>Setback Recovery State</span>
-                  </label>
-
-                  <hr style="border: 0; border-top: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08)); margin: 4px 0;" />
+                  <hr
+                    style="border: 0; border-top: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08)); margin: 4px 0;"
+                  />
 
                   <label class="checkbox-item">
                     <input
@@ -3479,96 +3487,7 @@ const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
     `;
   }
 };
-_HvacFusionStatusEditor.styles = i$3`
-    :host {
-      display: block;
-      font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif);
-      color: var(--primary-text-color, #e1e7ec);
-    }
-
-    .editor-container {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      padding: 12px 4px;
-    }
-
-    .form-row {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .form-label {
-      font-size: 0.88rem;
-      font-weight: 500;
-      color: var(--secondary-text-color, #9ca3af);
-    }
-
-    .form-input,
-    .form-select {
-      background: var(--input-idle-line-color, rgba(255, 255, 255, 0.08));
-      color: var(--primary-text-color, #ffffff);
-      border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.15));
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-size: 0.92rem;
-      box-sizing: border-box;
-      width: 100%;
-      outline: none;
-      transition: border-color 0.15s;
-    }
-
-    .form-input:focus,
-    .form-select:focus {
-      border-color: var(--primary-color, #38bdf8);
-    }
-
-    .form-select {
-      color-scheme: dark;
-    }
-    .form-select optgroup {
-      background: var(--card-background-color, var(--ha-card-background, #1e293b));
-      color: var(--secondary-text-color, #9ca3af);
-    }
-    .form-select option {
-      background: var(--card-background-color, var(--ha-card-background, #1e293b));
-      color: var(--primary-text-color, #ffffff);
-    }
-
-    .checkbox-group {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      background: rgba(255, 255, 255, 0.02);
-      border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
-      border-radius: 8px;
-      padding: 12px;
-    }
-
-    .checkbox-item {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      cursor: pointer;
-      font-size: 0.88rem;
-      color: var(--primary-text-color, #f1f5f9);
-    }
-
-    .checkbox-item input[type='checkbox'] {
-      width: 16px;
-      height: 16px;
-      cursor: pointer;
-      accent-color: var(--primary-color, #38bdf8);
-    }
-
-    .section-title {
-      font-size: 0.85rem;
-      font-weight: 600;
-      color: var(--primary-color, #38bdf8);
-      margin-top: 4px;
-    }
-  `;
+_HvacFusionStatusEditor.styles = [sharedEditorStyles];
 let HvacFusionStatusEditor = _HvacFusionStatusEditor;
 __decorateClass$3([
   n2({ attribute: false })
@@ -3578,13 +3497,6 @@ __decorateClass$3([
 ], HvacFusionStatusEditor.prototype, "_config");
 if (!customElements.get("hvac-fusion-status-editor")) {
   customElements.define("hvac-fusion-status-editor", HvacFusionStatusEditor);
-}
-if (!customElements.get("climate-preset-timeline-editor")) {
-  customElements.define(
-    "climate-preset-timeline-editor",
-    class extends HvacFusionStatusEditor {
-    }
-  );
 }
 var __defProp$2 = Object.defineProperty;
 var __decorateClass$2 = (decorators, target, key, kind) => {
@@ -3607,18 +3519,10 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     this.scheduleNotFound = false;
     this._lastLoadedScheduleHash = "";
     this._lastScheduleStateUpdated = "";
-    this.blocksByDay = {
-      monday: [],
-      tuesday: [],
-      wednesday: [],
-      thursday: [],
-      friday: [],
-      saturday: [],
-      sunday: []
-    };
-    this.selectedDayIndex = ((/* @__PURE__ */ new Date()).getDay() + 6) % 7;
+    this.blocksByDay = emptyWeekBlocks();
+    this.selectedDayIndex = getTodayIndex();
     this.diagnosticsExpanded = false;
-    this._lastTodayIndex = ((/* @__PURE__ */ new Date()).getDay() + 6) % 7;
+    this._lastTodayIndex = getTodayIndex();
     this._handleVisibilityChange = () => {
       if (typeof document !== "undefined" && !document.hidden) {
         this._checkDayRollover();
@@ -3627,7 +3531,7 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     };
   }
   _checkDayRollover() {
-    const currentTodayIndex = ((/* @__PURE__ */ new Date()).getDay() + 6) % 7;
+    const currentTodayIndex = getTodayIndex();
     if (currentTodayIndex !== this._lastTodayIndex) {
       this._lastTodayIndex = currentTodayIndex;
       this.selectedDayIndex = currentTodayIndex;
@@ -3647,6 +3551,14 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
       diagnostics_expanded_by_default: false,
       diagnostic_attributes: [...DEFAULT_STATUS_DIAGNOSTICS]
     };
+  }
+  getCardSize() {
+    var _a2, _b, _c;
+    let size = 1;
+    if (((_a2 = this.config) == null ? void 0 : _a2.show_schedule) !== false) size += 2;
+    if (((_b = this.config) == null ? void 0 : _b.show_boost) !== false) size += 1;
+    if (((_c = this.config) == null ? void 0 : _c.show_diagnostics) !== false && this.diagnosticsExpanded) size += 2;
+    return size;
   }
   connectedCallback() {
     var _a2;
@@ -3732,13 +3644,14 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     if (!this.hass || !((_a2 = this.config) == null ? void 0 : _a2.entity)) return;
     const stateObj = this.hass.states[this.config.entity];
     if (!stateObj) return;
-    const preset = stateObj.attributes.preset_mode || "manual";
+    const preset = String(stateObj.attributes.preset_mode || "manual");
     this.currentPresetMode = preset;
     this.isManual = preset === "manual";
-    const activeSchedule = stateObj.attributes.active_schedule;
+    const activeSchedule = typeof stateObj.attributes.active_schedule === "string" ? stateObj.attributes.active_schedule : "";
     let targetScheduleId = activeSchedule;
-    if (!targetScheduleId && stateObj.attributes.presets) {
-      targetScheduleId = stateObj.attributes.presets[preset];
+    const presetsMap = stateObj.attributes.presets;
+    if (!targetScheduleId && presetsMap) {
+      targetScheduleId = presetsMap[preset] || "";
     }
     if (targetScheduleId && targetScheduleId !== this.activeScheduleId) {
       this.activeScheduleId = targetScheduleId;
@@ -3756,7 +3669,7 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     if (!this.hass) return;
     try {
       this.schedules = await fetchScheduleList(this.hass);
-      this.loadActiveSchedule(forceRefresh);
+      await this.loadActiveSchedule(forceRefresh);
     } catch (e2) {
       console.error("[HvacFusionStatusCard] Failed to fetch schedules:", e2);
     }
@@ -3764,15 +3677,23 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
   async loadActiveSchedule(force = false) {
     if (!this.activeScheduleId || !this.hass) {
       this.scheduleNotFound = true;
+      this.isYamlSchedule = false;
+      this.isForeign = false;
       return;
     }
     const schedule = await findScheduleInList(this.schedules, this.activeScheduleId, this.hass);
     if (!schedule) {
-      this.scheduleNotFound = true;
+      const fullEntityId = this.activeScheduleId.startsWith("schedule.") ? this.activeScheduleId : `schedule.${this.activeScheduleId}`;
+      const stateExists = Boolean(this.hass.states[fullEntityId]);
+      this.isYamlSchedule = stateExists;
+      this.scheduleNotFound = !stateExists;
+      this.isForeign = false;
+      this.blocksByDay = emptyWeekBlocks();
+      this._lastLoadedScheduleHash = "";
       return;
     }
     this.scheduleNotFound = false;
-    this.isYamlSchedule = schedule.id.startsWith("yaml_");
+    this.isYamlSchedule = false;
     this.isForeign = isForeignSchedule(schedule);
     const scheduleHash = JSON.stringify(schedule);
     if (!force && scheduleHash === this._lastLoadedScheduleHash) {
@@ -3834,9 +3755,10 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     const rapidChipTitle = rapidRemaining !== void 0 && rapidRemaining !== null ? `Rapid Recovery active (${rapidRemaining}m remaining)` : "Rapid Recovery active (all viable heat sources)";
     const selectedDay = DAYS_OF_WEEK[this.selectedDayIndex];
     const dayLabel = DAY_LABELS[selectedDay];
-    const todayIndex = ((/* @__PURE__ */ new Date()).getDay() + 6) % 7;
+    const todayIndex = getTodayIndex();
     const isViewingToday = this.selectedDayIndex === todayIndex;
     const dayBlocks = this.blocksByDay[selectedDay] || [];
+    const unit = this.config.temperature_unit || "°F";
     const now = /* @__PURE__ */ new Date();
     const nowMinutes = now.getHours() * 60 + now.getMinutes();
     const nowPct = Math.min(100, Math.max(0, nowMinutes / 1440 * 100));
@@ -3878,34 +3800,33 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
                   ${dayBlocks.map((block) => {
       const left = block.startMinutes / 1440 * 100;
       const width = (block.endMinutes - block.startMinutes) / 1440 * 100;
-      const timeRange = `${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)}`;
-      const tooltip = block.isGeneric ? `Non-Climate Block: No HVAC targets (${timeRange})` : block.hvac_mode === "heat_cool" ? `Dual: Heat ${block.heat_to}°, Cool ${block.cool_to}° (${timeRange})` : block.hvac_mode === "heat" ? `Heat: ${block.heat_to}° (${timeRange})` : block.hvac_mode === "cool" ? `Cool: ${block.cool_to}° (${timeRange})` : `Off (${timeRange})`;
-      if (block.hvac_mode === "heat_cool") {
+      const tooltip = formatBlockTooltip(block);
+      if (block.hvac_mode === HvacMode.HEAT_COOL) {
         const isWide = block.endMinutes - block.startMinutes >= 180;
         return b`
                         <div class="timeline-block" style="left: ${left}%; width: ${width}%;" title=${tooltip}>
                           <div class="dual-band ${isWide ? "side-by-side" : ""}">
-                            <div class="band-half" style="background: ${getCoolColor(block.cool_to)}; color: ${getCoolTextColor(block.cool_to)};">
+                            <div class="band-half" style="background: ${getCoolColor(block.cool_to, unit)}; color: ${getCoolTextColor(block.cool_to, unit)};">
                               <span class="band-label">${block.cool_to}°</span>
                             </div>
-                            <div class="band-half" style="background: ${getHeatColor(block.heat_to)}; color: ${getHeatTextColor(block.heat_to)};">
+                            <div class="band-half" style="background: ${getHeatColor(block.heat_to, unit)}; color: ${getHeatTextColor(block.heat_to, unit)};">
                               <span class="band-label">${block.heat_to}°</span>
                             </div>
                           </div>
                         </div>
                       `;
-      } else if (block.hvac_mode === "heat") {
+      } else if (block.hvac_mode === HvacMode.HEAT) {
         return b`
                         <div class="timeline-block" style="left: ${left}%; width: ${width}%;" title=${tooltip}>
-                          <div class="band-single" style="background: ${getHeatColor(block.heat_to)}; color: ${getHeatTextColor(block.heat_to)};">
+                          <div class="band-single" style="background: ${getHeatColor(block.heat_to, unit)}; color: ${getHeatTextColor(block.heat_to, unit)};">
                             <span class="band-label">${block.heat_to}°</span>
                           </div>
                         </div>
                       `;
-      } else if (block.hvac_mode === "cool") {
+      } else if (block.hvac_mode === HvacMode.COOL) {
         return b`
                         <div class="timeline-block" style="left: ${left}%; width: ${width}%;" title=${tooltip}>
-                          <div class="band-single" style="background: ${getCoolColor(block.cool_to)}; color: ${getCoolTextColor(block.cool_to)};">
+                          <div class="band-single" style="background: ${getCoolColor(block.cool_to, unit)}; color: ${getCoolTextColor(block.cool_to, unit)};">
                             <span class="band-label">${block.cool_to}°</span>
                           </div>
                         </div>
@@ -3948,14 +3869,14 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
                 <div class="boost-controls">
                   <button
                     class="boost-btn boost-btn-warm"
-                    @click=${() => this.triggerComfortBoost("too_cold")}
+                    @click=${() => this.triggerComfortBoost(ComfortBoostFeeling.TOO_COLD)}
                     title="Applies a temporary +2°F boost that automatically decays back to schedule"
                   >
                     🔥 Warmer (+2°)
                   </button>
                   <button
                     class="boost-btn boost-btn-cool"
-                    @click=${() => this.triggerComfortBoost("too_hot")}
+                    @click=${() => this.triggerComfortBoost(ComfortBoostFeeling.TOO_HOT)}
                     title="Applies a temporary -2°F cooling boost that automatically decays back to schedule"
                   >
                     ❄️ Cooler (-2°)
@@ -4014,7 +3935,7 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
       </div>
     `;
     if (this.shouldShowAttribute("phase")) {
-      const rawPhase = attrs.phase || "plateau_maintenance";
+      const rawPhase = String(attrs.phase || "plateau_maintenance");
       const label = rawPhase.replace(/_/g, " ").replace(/\b\w/g, (c2) => c2.toUpperCase());
       pills.push(pill("System Phase", label));
     }
@@ -4084,11 +4005,11 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
       pills.push(pill("Explanation", String(attrs.explanation)));
     }
     if (this.shouldShowAttribute("active_delivery_units")) {
-      const units = attrs.active_delivery_units || [];
+      const units = Array.isArray(attrs.active_delivery_units) ? attrs.active_delivery_units : [];
       pills.push(pill("Delivery Units", units.length > 0 ? units.join(", ") : "None"));
     }
     if (this.shouldShowAttribute("cycling_emitters")) {
-      const cycling = attrs.cycling_emitters || [];
+      const cycling = Array.isArray(attrs.cycling_emitters) ? attrs.cycling_emitters : [];
       pills.push(pill("Cycling Emitters", cycling.length > 0 ? cycling.join(", ") : "None"));
     }
     if (this.shouldShowAttribute("in_recovery")) {
@@ -4206,7 +4127,9 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     `;
   }
 };
-_HvacFusionStatusCard.styles = i$3`
+_HvacFusionStatusCard.styles = [
+  diagnosticsStyles,
+  i$3`
     :host {
       display: block;
       font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif);
@@ -4565,76 +4488,6 @@ _HvacFusionStatusCard.styles = i$3`
       opacity: 1;
     }
 
-    /* Section 3: Expandable Diagnostics */
-    .diagnostics-section {
-      border-top: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
-      padding-top: 8px;
-    }
-
-    .diagnostics-toggle-btn {
-      width: 100%;
-      background: none;
-      border: none;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 4px 2px;
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--secondary-text-color, #94a3b8);
-      cursor: pointer;
-      text-align: left;
-    }
-
-    .diagnostics-toggle-btn:hover {
-      color: var(--primary-text-color, #ffffff);
-    }
-
-    .diagnostics-drawer {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding-top: 8px;
-      animation: fadeIn 0.15s ease-in-out;
-    }
-
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(-4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .diag-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .diag-pill {
-      display: inline-flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 4px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 6px;
-      padding: 4px 9px;
-      font-size: 0.76rem;
-      line-height: 1.3;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    .diag-label {
-      color: var(--secondary-text-color, #94a3b8);
-      font-weight: 500;
-    }
-
-    .diag-value {
-      font-weight: 600;
-      color: var(--primary-text-color, #f1f5f9);
-      word-break: break-word;
-    }
-
     /* Grouped-by-room temperature sensor contributions */
     .sensor-contrib-section {
       margin-top: 2px;
@@ -4789,7 +4642,8 @@ _HvacFusionStatusCard.styles = i$3`
       font-weight: 600;
       margin-left: 4px;
     }
-  `;
+  `
+];
 let HvacFusionStatusCard = _HvacFusionStatusCard;
 __decorateClass$2([
   n2({ attribute: false })
@@ -4830,21 +4684,13 @@ __decorateClass$2([
 if (!customElements.get("hvac-fusion-status-card")) {
   customElements.define("hvac-fusion-status-card", HvacFusionStatusCard);
 }
-if (!customElements.get("climate-preset-timeline")) {
-  customElements.define(
-    "climate-preset-timeline",
-    class extends HvacFusionStatusCard {
-    }
-  );
-}
 var __defProp$1 = Object.defineProperty;
-var __getOwnPropDesc$1 = Object.getOwnPropertyDescriptor;
 var __decorateClass$1 = (decorators, target, key, kind) => {
-  var result = kind > 1 ? void 0 : kind ? __getOwnPropDesc$1(target, key) : target;
+  var result = void 0;
   for (var i2 = decorators.length - 1, decorator; i2 >= 0; i2--)
     if (decorator = decorators[i2])
-      result = (kind ? decorator(target, key, result) : decorator(result)) || result;
-  if (kind && result) __defProp$1(target, key, result);
+      result = decorator(target, key, result) || result;
+  if (result) __defProp$1(target, key, result);
   return result;
 };
 const AVAILABLE_SYSTEM_DIAGNOSTICS = [
@@ -4857,7 +4703,7 @@ const AVAILABLE_SYSTEM_DIAGNOSTICS = [
   { key: "auxiliary_producer", label: "Auxiliary Producer ID" },
   { key: "cumulative_estimated_cost", label: "Cumulative Estimated Cost" }
 ];
-let HvacFusionSystemEditor = class extends i {
+const _HvacFusionSystemEditor = class _HvacFusionSystemEditor extends i {
   setConfig(config) {
     this.config = { ...config };
   }
@@ -4869,13 +4715,7 @@ let HvacFusionSystemEditor = class extends i {
   updateConfig(updates) {
     const newConfig = { ...this.config, ...updates };
     this.config = newConfig;
-    this.dispatchEvent(
-      new CustomEvent("config-changed", {
-        detail: { config: newConfig },
-        bubbles: true,
-        composed: true
-      })
-    );
+    fireConfigChanged(this, newConfig);
   }
   toggleDiagnosticAttr(key, checked) {
     const current = this.config.diagnostic_attributes || DEFAULT_SYSTEM_DIAGNOSTICS;
@@ -4890,8 +4730,8 @@ let HvacFusionSystemEditor = class extends i {
     const selectedAttrs = this.config.diagnostic_attributes || DEFAULT_SYSTEM_DIAGNOSTICS;
     return b`
       <div class="editor-container">
-        <div class="field-group">
-          <label class="field-label">Economic Crossover Sensor (Required)</label>
+        <div class="form-row">
+          <label class="form-label">Economic Crossover Sensor (Required)</label>
           <select
             class="form-select"
             .value=${this.config.entity || ""}
@@ -4903,7 +4743,7 @@ let HvacFusionSystemEditor = class extends i {
         var _a2, _b;
         return b`
                 <option value=${eid} ?selected=${this.config.entity === eid}>
-                  ${((_b = (_a2 = this.hass.states[eid]) == null ? void 0 : _a2.attributes) == null ? void 0 : _b.friendly_name) || eid} (${eid})
+                  ${String(((_b = (_a2 = this.hass.states[eid]) == null ? void 0 : _a2.attributes) == null ? void 0 : _b.friendly_name) || eid)} (${eid})
                 </option>
               `;
       }
@@ -4914,8 +4754,8 @@ let HvacFusionSystemEditor = class extends i {
           </span>
         </div>
 
-        <div class="field-group">
-          <label class="field-label">Card Title (Optional)</label>
+        <div class="form-row">
+          <label class="form-label">Card Title (Optional)</label>
           <input
             type="text"
             class="form-input"
@@ -4927,52 +4767,61 @@ let HvacFusionSystemEditor = class extends i {
 
         <div class="section-title">Visible Sections</div>
 
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            .checked=${this.config.show_costs !== false}
-            @change=${(e2) => this.updateConfig({ show_costs: e2.target.checked })}
-          />
-          <span>Show Costs & Baseline Savings</span>
-        </label>
+        <div class="checkbox-group">
+          <label class="checkbox-item">
+            <input
+              type="checkbox"
+              .checked=${this.config.show_costs !== false}
+              @change=${(e2) => this.updateConfig({ show_costs: e2.target.checked })}
+            />
+            <span>Show Costs & Baseline Savings</span>
+          </label>
 
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            .checked=${this.config.show_producers !== false}
-            @change=${(e2) => this.updateConfig({ show_producers: e2.target.checked })}
-          />
-          <span>Show Producers</span>
-        </label>
+          <label class="checkbox-item">
+            <input
+              type="checkbox"
+              .checked=${this.config.show_producers !== false}
+              @change=${(e2) => this.updateConfig({ show_producers: e2.target.checked })}
+            />
+            <span>Show Producers</span>
+          </label>
 
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            .checked=${this.config.show_diagnostics !== false}
-            @change=${(e2) => this.updateConfig({ show_diagnostics: e2.target.checked })}
-          />
-          <span>Show Expandable System Diagnostics Drawer</span>
-        </label>
+          <label class="checkbox-item">
+            <input
+              type="checkbox"
+              .checked=${this.config.show_diagnostics !== false}
+              @change=${(e2) => this.updateConfig({ show_diagnostics: e2.target.checked })}
+            />
+            <span>Show Expandable System Diagnostics Drawer</span>
+          </label>
+
+          ${this.config.show_diagnostics !== false ? b`
+                <label class="checkbox-item" style="margin-left: 20px;">
+                  <input
+                    type="checkbox"
+                    .checked=${Boolean(this.config.diagnostics_expanded_by_default)}
+                    @change=${(e2) => this.updateConfig({
+      diagnostics_expanded_by_default: e2.target.checked
+    })}
+                  />
+                  <span>Expanded by default</span>
+                </label>
+              ` : ""}
+        </div>
 
         ${this.config.show_diagnostics !== false ? b`
-              <label class="checkbox-row" style="margin-left: 20px;">
-                <input
-                  type="checkbox"
-                  .checked=${Boolean(this.config.diagnostics_expanded_by_default)}
-                  @change=${(e2) => this.updateConfig({ diagnostics_expanded_by_default: e2.target.checked })}
-                />
-                <span>Expanded by default</span>
-              </label>
-
               <div class="section-title">System Diagnostic Attributes</div>
               <div class="attrs-grid">
                 ${AVAILABLE_SYSTEM_DIAGNOSTICS.map(
       (attr) => b`
-                    <label class="checkbox-row">
+                    <label class="checkbox-item">
                       <input
                         type="checkbox"
                         .checked=${selectedAttrs.includes(attr.key)}
-                        @change=${(e2) => this.toggleDiagnosticAttr(attr.key, e2.target.checked)}
+                        @change=${(e2) => this.toggleDiagnosticAttr(
+        attr.key,
+        e2.target.checked
+      )}
                       />
                       <span>${attr.label}</span>
                     </label>
@@ -4984,98 +4833,37 @@ let HvacFusionSystemEditor = class extends i {
     `;
   }
 };
-HvacFusionSystemEditor.styles = i$3`
-    .editor-container {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      padding: 8px 0;
-      color: var(--primary-text-color, #ffffff);
-      font-family: inherit;
-    }
-
-    .field-group {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .field-label {
-      font-size: 0.85rem;
-      font-weight: 600;
-      color: var(--secondary-text-color, #94a3b8);
-    }
-
-    .form-input,
-    .form-select {
-      width: 100%;
-      padding: 8px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.2));
-      background: var(--card-background-color, #1e293b);
-      color: var(--primary-text-color, #f8fafc);
-      font-size: 0.9rem;
-      box-sizing: border-box;
-      color-scheme: dark;
-    }
-
-    .form-select option {
-      background: var(--card-background-color, #1e293b);
-      color: var(--primary-text-color, #f8fafc);
-    }
-
-    .checkbox-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.88rem;
-      cursor: pointer;
-    }
-
-    .section-title {
-      font-size: 0.8rem;
-      font-weight: 700;
-      color: var(--secondary-text-color, #94a3b8);
-      border-bottom: 1px solid var(--divider-color, rgba(255, 255, 255, 0.1));
-      padding-bottom: 4px;
-      margin-top: 4px;
-    }
-
-    .attrs-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 8px;
-      padding-top: 4px;
-    }
-
-    .helper-text {
-      font-size: 0.76rem;
-      color: var(--secondary-text-color, #94a3b8);
-    }
-  `;
+_HvacFusionSystemEditor.styles = [
+  sharedEditorStyles,
+  i$3`
+      .attrs-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        gap: 8px;
+        padding-top: 4px;
+      }
+    `
+];
+let HvacFusionSystemEditor = _HvacFusionSystemEditor;
 __decorateClass$1([
   n2({ attribute: false })
-], HvacFusionSystemEditor.prototype, "hass", 2);
+], HvacFusionSystemEditor.prototype, "hass");
 __decorateClass$1([
   r()
-], HvacFusionSystemEditor.prototype, "config", 2);
-HvacFusionSystemEditor = __decorateClass$1([
-  t("hvac-fusion-system-card-editor")
-], HvacFusionSystemEditor);
+], HvacFusionSystemEditor.prototype, "config");
 if (!customElements.get("hvac-fusion-system-card-editor")) {
   customElements.define("hvac-fusion-system-card-editor", HvacFusionSystemEditor);
 }
 var __defProp = Object.defineProperty;
-var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __decorateClass = (decorators, target, key, kind) => {
-  var result = kind > 1 ? void 0 : kind ? __getOwnPropDesc(target, key) : target;
+  var result = void 0;
   for (var i2 = decorators.length - 1, decorator; i2 >= 0; i2--)
     if (decorator = decorators[i2])
-      result = (kind ? decorator(target, key, result) : decorator(result)) || result;
-  if (kind && result) __defProp(target, key, result);
+      result = decorator(target, key, result) || result;
+  if (result) __defProp(target, key, result);
   return result;
 };
-let HvacFusionSystemCard = class extends i {
+const _HvacFusionSystemCard = class _HvacFusionSystemCard extends i {
   constructor() {
     super(...arguments);
     this.diagnosticsExpanded = false;
@@ -5174,7 +4962,9 @@ let HvacFusionSystemCard = class extends i {
       return explicit.map((entityId) => {
         var _a3, _b2;
         return { entityId, stateObj: (_b2 = (_a3 = this.hass) == null ? void 0 : _a3.states) == null ? void 0 : _b2[entityId] };
-      }).filter((item) => Boolean(item.stateObj));
+      }).filter(
+        (item) => Boolean(item.stateObj)
+      );
     }
     const prefix = `${this.getCoordPrefix()}_`;
     const states = ((_b = this.hass) == null ? void 0 : _b.states) || {};
@@ -5309,7 +5099,7 @@ let HvacFusionSystemCard = class extends i {
       const entityId = xoverAttrs.outdoor_temp_entity ? String(xoverAttrs.outdoor_temp_entity) : "";
       const ageMins = this.parseFiniteNumber(xoverAttrs.outdoor_temp_age_minutes);
       const entityName = entityId ? String(((_d = (_c = (_b = (_a2 = this.hass) == null ? void 0 : _a2.states) == null ? void 0 : _b[entityId]) == null ? void 0 : _c.attributes) == null ? void 0 : _d.friendly_name) || entityId) : "";
-      if (rawSrc === "unavailable" || !entityId && xoverAttrs.outdoor_temp === null) {
+      if (rawSrc === OutdoorTempSource.UNAVAILABLE || !entityId && xoverAttrs.outdoor_temp === null) {
         pills.push(
           pill(
             "Outdoor Sensor",
@@ -5319,9 +5109,9 @@ let HvacFusionSystemCard = class extends i {
           )
         );
       } else if (rawSrc) {
-        const srcLabel = rawSrc === "primary" ? "Primary" : rawSrc === "fallback" ? "Fallback" : rawSrc === "cached" ? ageMins !== null ? `Cached, ${Math.round(ageMins)}m` : "Cached" : rawSrc;
+        const srcLabel = rawSrc === OutdoorTempSource.PRIMARY ? "Primary" : rawSrc === OutdoorTempSource.FALLBACK ? "Fallback" : rawSrc === OutdoorTempSource.CACHED ? ageMins !== null ? `Cached, ${Math.round(ageMins)}m` : "Cached" : rawSrc;
         const displayVal = entityName ? `${entityName} (${srcLabel})` : srcLabel;
-        const color = rawSrc === "primary" ? void 0 : "#fbbf24";
+        const color = rawSrc === OutdoorTempSource.PRIMARY ? void 0 : "#fbbf24";
         const tip = entityId ? `Active outdoor temperature entity: ${entityId} (${srcLabel})` : `Outdoor temperature source: ${srcLabel}`;
         pills.push(pill("Outdoor Sensor", displayVal, color, tip));
       }
@@ -5390,25 +5180,25 @@ let HvacFusionSystemCard = class extends i {
     const outdoorSrc = String(xoverAttrs.outdoor_temp_source || "").toLowerCase();
     const outdoorEntity = xoverAttrs.outdoor_temp_entity ? String(xoverAttrs.outdoor_temp_entity) : "";
     const outdoorAge = this.parseFiniteNumber(xoverAttrs.outdoor_temp_age_minutes);
-    const showOutdoorPill = outdoorTempVal !== null || outdoorSrc === "unavailable";
+    const showOutdoorPill = outdoorTempVal !== null || outdoorSrc === OutdoorTempSource.UNAVAILABLE;
     let outdoorBadgeClass = "badge-outdoor";
     let outdoorBadgeText = "";
     let outdoorTooltip = "";
     if (outdoorTempVal !== null) {
       const tempStr = `${outdoorTempVal.toFixed(1)} °F`;
-      if (outdoorSrc === "fallback") {
+      if (outdoorSrc === OutdoorTempSource.FALLBACK) {
         outdoorBadgeClass = "badge-outdoor-warn";
         outdoorBadgeText = `⚠️ Outside: ${tempStr} (Fallback)`;
-      } else if (outdoorSrc === "cached") {
+      } else if (outdoorSrc === OutdoorTempSource.CACHED) {
         outdoorBadgeClass = "badge-outdoor-warn";
         outdoorBadgeText = `⚠️ Outside: ${tempStr} (Cached)`;
       } else {
         outdoorBadgeText = `🌡️ Outside: ${tempStr}`;
       }
       const entityLabel = outdoorEntity ? String(((_e = (_d = (_c = (_b = this.hass) == null ? void 0 : _b.states) == null ? void 0 : _c[outdoorEntity]) == null ? void 0 : _d.attributes) == null ? void 0 : _e.friendly_name) || outdoorEntity) : "";
-      const agePart = outdoorAge !== null && outdoorSrc === "cached" ? ` · ${Math.round(outdoorAge)}m old` : "";
-      outdoorTooltip = entityLabel ? `Outdoor Temperature: ${tempStr} via ${entityLabel} (${outdoorSrc || "primary"}${agePart})` : `Outdoor Temperature: ${tempStr}`;
-    } else if (outdoorSrc === "unavailable") {
+      const agePart = outdoorAge !== null && outdoorSrc === OutdoorTempSource.CACHED ? ` · ${Math.round(outdoorAge)}m old` : "";
+      outdoorTooltip = entityLabel ? `Outdoor Temperature: ${tempStr} via ${entityLabel} (${outdoorSrc || OutdoorTempSource.PRIMARY}${agePart})` : `Outdoor Temperature: ${tempStr}`;
+    } else if (outdoorSrc === OutdoorTempSource.UNAVAILABLE) {
       outdoorBadgeClass = "badge-outdoor-error";
       outdoorBadgeText = "⚠️ Outside: Unavailable";
       outdoorTooltip = "All configured outdoor temperature sources are unavailable (fail-safe mode)";
@@ -5558,7 +5348,9 @@ let HvacFusionSystemCard = class extends i {
     `;
   }
 };
-HvacFusionSystemCard.styles = i$3`
+_HvacFusionSystemCard.styles = [
+  diagnosticsStyles,
+  i$3`
     :host {
       display: block;
     }
@@ -5830,90 +5622,28 @@ HvacFusionSystemCard.styles = i$3`
     .producer-sub.idle-muted {
       opacity: 0.58;
     }
-
-    /* Section 3: Diagnostics Pills */
-    .diagnostics-section {
-      border-top: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
-      padding-top: 8px;
-    }
-
-    .diagnostics-toggle-btn {
-      width: 100%;
-      background: none;
-      border: none;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 4px 2px;
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--secondary-text-color, #94a3b8);
-      cursor: pointer;
-      text-align: left;
-    }
-
-    .diagnostics-toggle-btn:hover {
-      color: var(--primary-text-color, #ffffff);
-    }
-
-    .diagnostics-drawer {
-      padding-top: 8px;
-      animation: fadeIn 0.15s ease-in-out;
-    }
-
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(-4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .diag-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .diag-pill {
-      display: inline-flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 4px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 6px;
-      padding: 4px 9px;
-      font-size: 0.76rem;
-      line-height: 1.3;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    .diag-label {
-      color: var(--secondary-text-color, #94a3b8);
-      font-weight: 500;
-    }
-
-    .diag-value {
-      font-weight: 600;
-      color: var(--primary-text-color, #f1f5f9);
-      word-break: break-word;
-    }
-  `;
+  `
+];
+let HvacFusionSystemCard = _HvacFusionSystemCard;
 __decorateClass([
   n2({ attribute: false })
-], HvacFusionSystemCard.prototype, "hass", 2);
+], HvacFusionSystemCard.prototype, "hass");
 __decorateClass([
   n2({ attribute: false })
-], HvacFusionSystemCard.prototype, "config", 2);
+], HvacFusionSystemCard.prototype, "config");
 __decorateClass([
   r()
-], HvacFusionSystemCard.prototype, "diagnosticsExpanded", 2);
-HvacFusionSystemCard = __decorateClass([
-  t("hvac-fusion-system-card")
-], HvacFusionSystemCard);
+], HvacFusionSystemCard.prototype, "diagnosticsExpanded");
 if (!customElements.get("hvac-fusion-system-card")) {
   customElements.define("hvac-fusion-system-card", HvacFusionSystemCard);
 }
 window.customCards = window.customCards || [];
+window.customCards.push({
+  type: "schedule-preset-card",
+  name: "Climate Preset Schedule Card",
+  description: "Visual 7-day schedule editor for climate dual-setpoints and native HA schedule entities.",
+  preview: true
+});
 window.customCards.push({
   type: "hvac-fusion-status-card",
   name: "HVAC Fusion Status Card",
@@ -5998,11 +5728,14 @@ window.customCards.push({
   }
 });
 export {
+  ComfortBoostFeeling,
   DAYS_OF_WEEK,
   DAY_LABELS,
   DEFAULT_STATUS_DIAGNOSTICS,
   DEFAULT_SYSTEM_DIAGNOSTICS,
   DispatchEfficiencyStatus,
+  HvacMode,
+  OutdoorTempSource,
   ProducerState,
   ProducerType
 };

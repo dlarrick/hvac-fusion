@@ -174,7 +174,6 @@ def configure_modulating_boiler(
 def resolve_hydronic_elements_and_gpm(
     e_conf: dict[str, Any],
     zone_id: str,
-    emitter_type_enum: EmitterType,
     shared_role: SharedBoilerRole = SharedBoilerRole.INDEPENDENT,
 ) -> tuple[tuple[HydronicElement, ...], float | None]:
     """Resolve passive hydronic sub-elements and zone design flow rate.
@@ -403,7 +402,7 @@ def build_topology(
                         EmitterType.FIN_TUBE_BASEBOARD.value,
                     )
                 elements, default_gpm = resolve_hydronic_elements_and_gpm(
-                    e_conf, zone_id, emitter_type_enum, shared_role=shared_role
+                    e_conf, zone_id, shared_role=shared_role
                 )
                 hydronic_kwargs: dict[str, Any] = {
                     "id": e_id,

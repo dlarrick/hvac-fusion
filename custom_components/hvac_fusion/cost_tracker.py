@@ -271,24 +271,86 @@ def estimate_space_recovery_rates(
     return results
 
 
+def _empty_cost_estimates(
+    *,
+    status: DispatchEfficiencyStatus = DispatchEfficiencyStatus.OPTIMIZED,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Return a clean unpopulated cost-estimates ledger dict."""
+    return {
+        "chosen_cost_per_hr": None,
+        "optimal_cost_per_hr": None,
+        "comfort_overhead_cost_per_hr": None,
+        "fossil_fuel_baseline_cost_per_hr": None,
+        "heat_pump_baseline_cost_per_hr": None,
+        "savings_vs_fossil_fuel_per_hr": None,
+        "savings_vs_heat_pump_per_hr": None,
+        "gross_savings_vs_fossil_fuel_per_hr": None,
+        "gross_savings_vs_heat_pump_per_hr": None,
+        "total_heat_loss_btu_per_hr": None,
+        "dispatch_status": status.value,
+        "dispatch_overhead_reason": reason,
+    }
+
+
+def _apportion_odu_head_loads(
+    emitters: list[Any], load_btu: float, target: dict[str, float]
+) -> None:
+    """Apportion `load_btu` across mini-split heads proportionally to nominal BTU."""
+    if not emitters:
+        return
+    tot_nom = sum(max(1.0, getattr(em, "nominal_btu", 12000.0)) for em in emitters)
+    for em in emitters:
+        head_nom = max(1.0, getattr(em, "nominal_btu", 12000.0))
+        head_load = min(load_btu * (head_nom / tot_nom), head_nom)
+        target[em.producer_id] = target.get(em.producer_id, 0.0) + head_load
+
+
+def _compute_odu_load_fractions_map(
+    odu_loads_btu: dict[str, float],
+    topology: SystemTopology,
+    outdoor_temp: float,
+) -> dict[str, float]:
+    """Convert per-ODU BTU demand totals into rounded [0.0, 1.0] load fractions."""
+    result: dict[str, float] = {}
+    for prod_id, total_load in odu_loads_btu.items():
+        prod = topology.get_producer(prod_id)
+        if isinstance(prod, InverterHeatPumpProducer):
+            odu_cap = prod.max_capacity_at(outdoor_temp)
+            if odu_cap > 0:
+                result[prod_id] = round(min(1.0, total_load / odu_cap), 3)
+    return result
+
+
+def _classify_overhead_reason(space: Any, s_dir: Any, plan: Any, is_rapid: bool) -> str:
+    """Classify why a space incurred dispatch comfort overhead."""
+    if is_rapid:
+        return f"Rapid recovery ({space.name})"
+    if s_dir and s_dir.supplemental_active:
+        return f"Capacity shortfall supplementation ({space.name})"
+    if space.shared_boiler_role == SharedBoilerRole.SECONDARY:
+        return f"Shared boiler zone ({space.name})"
+    expl_list = (
+        plan.diagnostics.explanations
+        if (plan and plan.diagnostics and plan.diagnostics.explanations)
+        else []
+    )
+    space_name_l = space.name.lower()
+    space_expls = [ex.lower() for ex in expl_list if space_name_l in ex.lower()]
+    if any("shortfall" in ex for ex in space_expls):
+        return f"Capacity shortfall ({space.name})"
+    if any("shared" in ex and "zone" in ex for ex in space_expls):
+        return f"Shared boiler zone ({space.name})"
+    if any("mode" in ex and ("lock" in ex or "odu" in ex) for ex in space_expls):
+        return f"ODU mode lock ({space.name})"
+    return f"Dispatch constraint ({space.name})"
+
+
 class CostTracker:
     """Tracks instantaneous $/hr heating cost, counterfactual baselines, and cumulative totals."""
 
     def __init__(self) -> None:
-        self.cost_estimates: dict[str, Any] = {
-            "chosen_cost_per_hr": None,
-            "optimal_cost_per_hr": None,
-            "comfort_overhead_cost_per_hr": None,
-            "fossil_fuel_baseline_cost_per_hr": None,
-            "heat_pump_baseline_cost_per_hr": None,
-            "savings_vs_fossil_fuel_per_hr": None,
-            "savings_vs_heat_pump_per_hr": None,
-            "gross_savings_vs_fossil_fuel_per_hr": None,
-            "gross_savings_vs_heat_pump_per_hr": None,
-            "total_heat_loss_btu_per_hr": None,
-            "dispatch_status": DispatchEfficiencyStatus.OPTIMIZED.value,
-            "dispatch_overhead_reason": None,
-        }
+        self.cost_estimates: dict[str, Any] = _empty_cost_estimates()
         self.cumulative_estimated_cost: float = 0.0
         self.cumulative_optimal_heating_cost: float = 0.0
         self.cumulative_comfort_overhead_cost: float = 0.0
@@ -325,20 +387,10 @@ class CostTracker:
         if outdoor_temp is None:
             # Pause rate computation and cumulative integration while outdoor temp is unavailable
             # so TOTAL_INCREASING sensors are never polluted with fabricated heat-loss estimates.
-            self.cost_estimates = {
-                "chosen_cost_per_hr": None,
-                "optimal_cost_per_hr": None,
-                "comfort_overhead_cost_per_hr": None,
-                "fossil_fuel_baseline_cost_per_hr": None,
-                "heat_pump_baseline_cost_per_hr": None,
-                "savings_vs_fossil_fuel_per_hr": None,
-                "savings_vs_heat_pump_per_hr": None,
-                "gross_savings_vs_fossil_fuel_per_hr": None,
-                "gross_savings_vs_heat_pump_per_hr": None,
-                "total_heat_loss_btu_per_hr": None,
-                "dispatch_status": DispatchEfficiencyStatus.SUBOPTIMAL.value,
-                "dispatch_overhead_reason": "Outdoor temperature unavailable; cost integration paused",
-            }
+            self.cost_estimates = _empty_cost_estimates(
+                status=DispatchEfficiencyStatus.SUBOPTIMAL,
+                reason="Outdoor temperature unavailable; cost integration paused",
+            )
             self.last_cost_eval_utc = now_utc
             return
 
@@ -597,57 +649,26 @@ class CostTracker:
                             + load_btu
                         )
             if hp_emitters_in_space:
-                tot_nom = sum(
-                    max(1.0, getattr(em, "nominal_btu", 12000.0))
-                    for em in hp_emitters_in_space
+                _apportion_odu_head_loads(
+                    hp_emitters_in_space, load_btu, baseline_odu_loads_btu
                 )
-                for em in hp_emitters_in_space:
-                    head_nom = max(1.0, getattr(em, "nominal_btu", 12000.0))
-                    head_load = min(load_btu * (head_nom / tot_nom), head_nom)
-                    baseline_odu_loads_btu[em.producer_id] = (
-                        baseline_odu_loads_btu.get(em.producer_id, 0.0) + head_load
-                    )
                 if s_dir_check is not None and s_dir_check.active_delivery_unit_ids:
                     active_hp_ems = [
                         em
                         for em in hp_emitters_in_space
                         if em.id in s_dir_check.active_delivery_unit_ids
                     ]
-                    if active_hp_ems:
-                        act_tot_nom = sum(
-                            max(1.0, getattr(em, "nominal_btu", 12000.0))
-                            for em in active_hp_ems
-                        )
-                        for em in active_hp_ems:
-                            head_nom = max(1.0, getattr(em, "nominal_btu", 12000.0))
-                            head_load = min(
-                                load_btu * (head_nom / act_tot_nom), head_nom
-                            )
-                            dispatched_odu_loads_btu[em.producer_id] = (
-                                dispatched_odu_loads_btu.get(em.producer_id, 0.0)
-                                + head_load
-                            )
+                    _apportion_odu_head_loads(
+                        active_hp_ems, load_btu, dispatched_odu_loads_btu
+                    )
 
         # Whole-house counterfactual & dispatched ODU load fractions on the same space_loads basis
-        baseline_odu_load_fractions: dict[str, float] = {}
-        for prod_id, tot_odu_load in baseline_odu_loads_btu.items():
-            prod = topology.get_producer(prod_id)
-            if isinstance(prod, InverterHeatPumpProducer):
-                odu_cap = prod.max_capacity_at(outdoor_temp)
-                if odu_cap > 0:
-                    baseline_odu_load_fractions[prod_id] = round(
-                        min(1.0, tot_odu_load / odu_cap), 3
-                    )
-
-        dispatched_odu_load_fractions: dict[str, float] = {}
-        for prod_id, disp_odu_load in dispatched_odu_loads_btu.items():
-            prod = topology.get_producer(prod_id)
-            if isinstance(prod, InverterHeatPumpProducer):
-                odu_cap = prod.max_capacity_at(outdoor_temp)
-                if odu_cap > 0:
-                    dispatched_odu_load_fractions[prod_id] = round(
-                        min(1.0, disp_odu_load / odu_cap), 3
-                    )
+        baseline_odu_load_fractions = _compute_odu_load_fractions_map(
+            baseline_odu_loads_btu, topology, outdoor_temp
+        )
+        dispatched_odu_load_fractions = _compute_odu_load_fractions_map(
+            dispatched_odu_loads_btu, topology, outdoor_temp
+        )
         effective_dispatched_odu_lfs = (
             dispatched_odu_load_fractions
             if dispatched_odu_load_fractions or plan is not None
@@ -777,24 +798,10 @@ class CostTracker:
                             f_type = getattr(
                                 producer, "fuel_type", FuelType.NATURAL_GAS
                             )
-                            if f_type == FuelType.PROPANE:
-                                base_f = (
-                                    tariffs.propane_cost_per_gal / 0.0915
-                                    if tariffs.propane_cost_per_gal > 0
-                                    else 0.0
-                                )
-                                active_cost = base_f / p_dir.estimated_efficiency
-                            elif f_type == FuelType.OIL:
-                                base_f = (
-                                    tariffs.oil_cost_per_gal / 0.1385
-                                    if tariffs.oil_cost_per_gal > 0
-                                    else 0.0
-                                )
-                                active_cost = base_f / p_dir.estimated_efficiency
-                            else:
-                                active_cost = tariffs.gas_cost_per_therm / (
-                                    p_dir.estimated_efficiency * 0.100
-                                )
+                            active_cost = (
+                                tariffs.fuel_cost_per_mmbtu_input(f_type)
+                                / p_dir.estimated_efficiency
+                            )
                 active_unit_costs[emitter.id] = active_cost
 
                 if isinstance(producer, InverterHeatPumpProducer):
@@ -889,35 +896,9 @@ class CostTracker:
                 any_rapid_recovery = True
 
             if overhead_hr >= 0.0005:
-                if is_rapid:
-                    overhead_reasons.append(f"Rapid recovery ({space.name})")
-                elif s_dir and s_dir.supplemental_active:
-                    overhead_reasons.append(
-                        f"Capacity shortfall supplementation ({space.name})"
-                    )
-                elif space.shared_boiler_role == SharedBoilerRole.SECONDARY:
-                    overhead_reasons.append(f"Shared boiler zone ({space.name})")
-                else:
-                    expl_list = (
-                        plan.diagnostics.explanations
-                        if (plan and plan.diagnostics and plan.diagnostics.explanations)
-                        else []
-                    )
-                    space_name_l = space.name.lower()
-                    space_expls = [
-                        ex.lower() for ex in expl_list if space_name_l in ex.lower()
-                    ]
-                    if any("shortfall" in ex for ex in space_expls):
-                        overhead_reasons.append(f"Capacity shortfall ({space.name})")
-                    elif any("shared" in ex and "zone" in ex for ex in space_expls):
-                        overhead_reasons.append(f"Shared boiler zone ({space.name})")
-                    elif any(
-                        "mode" in ex and ("lock" in ex or "odu" in ex)
-                        for ex in space_expls
-                    ):
-                        overhead_reasons.append(f"ODU mode lock ({space.name})")
-                    else:
-                        overhead_reasons.append(f"Dispatch constraint ({space.name})")
+                overhead_reasons.append(
+                    _classify_overhead_reason(space, s_dir, plan, is_rapid)
+                )
             elif is_rapid:
                 overhead_reasons.append(f"Rapid recovery ({space.name})")
 

@@ -1,16 +1,18 @@
 import { LitElement, html, css } from 'lit';
-import { customElement, property, state } from 'lit/decorators.js';
+import { property, state } from 'lit/decorators.js';
 import {
   DEFAULT_SYSTEM_DIAGNOSTICS,
   DispatchEfficiencyStatus,
+  HassEntity,
   HomeAssistant,
+  OutdoorTempSource,
   ProducerState,
   ProducerType,
   SystemCardConfig
 } from './types';
+import { diagnosticsStyles } from './styles/shared-card-styles';
 import './components/system-editor';
 
-@customElement('hvac-fusion-system-card')
 export class HvacFusionSystemCard extends LitElement {
   @property({ attribute: false }) public hass!: HomeAssistant;
   @property({ attribute: false }) public config!: SystemCardConfig;
@@ -80,7 +82,7 @@ export class HvacFusionSystemCard extends LitElement {
     return lastUnderscore > 0 ? entity.slice(0, lastUnderscore) : entity;
   }
 
-  private getCostRateState(): any | null {
+  private getCostRateState(): HassEntity | null {
     const states = this.hass?.states || {};
     if (this.config?.cost_rate_entity && states[this.config.cost_rate_entity]) {
       return states[this.config.cost_rate_entity];
@@ -95,7 +97,7 @@ export class HvacFusionSystemCard extends LitElement {
     return fallback ? states[fallback] : null;
   }
 
-  private getSavingsState(): any | null {
+  private getSavingsState(): HassEntity | null {
     const states = this.hass?.states || {};
     if (this.config?.savings_entity && states[this.config.savings_entity]) {
       return states[this.config.savings_entity];
@@ -110,17 +112,19 @@ export class HvacFusionSystemCard extends LitElement {
     return fallback ? states[fallback] : null;
   }
 
-  private getProducerStates(): Array<{ entityId: string; stateObj: any }> {
+  private getProducerStates(): Array<{ entityId: string; stateObj: HassEntity }> {
     const explicit = this.config?.producer_entities;
     if (Array.isArray(explicit) && explicit.length > 0) {
       return explicit
         .map((entityId) => ({ entityId, stateObj: this.hass?.states?.[entityId] }))
-        .filter((item) => Boolean(item.stateObj));
+        .filter((item): item is { entityId: string; stateObj: HassEntity } =>
+          Boolean(item.stateObj)
+        );
     }
 
     const prefix = `${this.getCoordPrefix()}_`;
     const states = this.hass?.states || {};
-    const results: Array<{ entityId: string; stateObj: any }> = [];
+    const results: Array<{ entityId: string; stateObj: HassEntity }> = [];
     for (const [entityId, stateObj] of Object.entries(states)) {
       if (!entityId.startsWith(prefix)) continue;
       const attrs = stateObj?.attributes || {};
@@ -135,7 +139,7 @@ export class HvacFusionSystemCard extends LitElement {
     return results;
   }
 
-  private parseFiniteNumber(val: any): number | null {
+  private parseFiniteNumber(val: unknown): number | null {
     if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
       return null;
     }
@@ -143,7 +147,7 @@ export class HvacFusionSystemCard extends LitElement {
     return Number.isFinite(num) ? num : null;
   }
 
-  private formatCurrency(val: any, decimals = 2): string {
+  private formatCurrency(val: unknown, decimals = 2): string {
     const num = this.parseFiniteNumber(val);
     if (num === null) {
       return '—';
@@ -152,7 +156,7 @@ export class HvacFusionSystemCard extends LitElement {
     return num < 0 ? `-$${abs}` : `$${abs}`;
   }
 
-  private formatRate(val: any) {
+  private formatRate(val: unknown) {
     const num = this.parseFiniteNumber(val);
     if (num === null) {
       return '—';
@@ -173,7 +177,9 @@ export class HvacFusionSystemCard extends LitElement {
     return list.includes(attrKey);
   }
 
-  static styles = css`
+  static styles = [
+    diagnosticsStyles,
+    css`
     :host {
       display: block;
     }
@@ -445,76 +451,10 @@ export class HvacFusionSystemCard extends LitElement {
     .producer-sub.idle-muted {
       opacity: 0.58;
     }
+  `
+  ];
 
-    /* Section 3: Diagnostics Pills */
-    .diagnostics-section {
-      border-top: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
-      padding-top: 8px;
-    }
-
-    .diagnostics-toggle-btn {
-      width: 100%;
-      background: none;
-      border: none;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 4px 2px;
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--secondary-text-color, #94a3b8);
-      cursor: pointer;
-      text-align: left;
-    }
-
-    .diagnostics-toggle-btn:hover {
-      color: var(--primary-text-color, #ffffff);
-    }
-
-    .diagnostics-drawer {
-      padding-top: 8px;
-      animation: fadeIn 0.15s ease-in-out;
-    }
-
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(-4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .diag-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .diag-pill {
-      display: inline-flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 4px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 6px;
-      padding: 4px 9px;
-      font-size: 0.76rem;
-      line-height: 1.3;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    .diag-label {
-      color: var(--secondary-text-color, #94a3b8);
-      font-weight: 500;
-    }
-
-    .diag-value {
-      font-weight: 600;
-      color: var(--primary-text-color, #f1f5f9);
-      word-break: break-word;
-    }
-  `;
-
-  private renderProducerCard(entityId: string, stateObj: any) {
+  private renderProducerCard(entityId: string, stateObj: HassEntity) {
     const attrs = stateObj.attributes || {};
     const rawName = attrs.friendly_name || entityId.split('.').pop() || entityId;
     const stateStr = String(stateObj.state || 'unknown').toLowerCase();
@@ -592,7 +532,11 @@ export class HvacFusionSystemCard extends LitElement {
     `;
   }
 
-  private renderDiagnosticPills(xoverAttrs: Record<string, any>, rateAttrs: Record<string, any>, savingsAttrs: Record<string, any>) {
+  private renderDiagnosticPills(
+    xoverAttrs: Record<string, unknown>,
+    rateAttrs: Record<string, unknown>,
+    savingsAttrs: Record<string, unknown>
+  ) {
     const pills = [];
     const pill = (label: string, value: string, color?: string, tooltip?: string) => html`
       <div class="diag-pill" title="${tooltip || `${label}: ${value}`}">
@@ -615,7 +559,10 @@ export class HvacFusionSystemCard extends LitElement {
         ? String(this.hass?.states?.[entityId]?.attributes?.friendly_name || entityId)
         : '';
 
-      if (rawSrc === 'unavailable' || (!entityId && xoverAttrs.outdoor_temp === null)) {
+      if (
+        rawSrc === OutdoorTempSource.UNAVAILABLE ||
+        (!entityId && xoverAttrs.outdoor_temp === null)
+      ) {
         pills.push(
           pill(
             'Outdoor Sensor',
@@ -626,17 +573,17 @@ export class HvacFusionSystemCard extends LitElement {
         );
       } else if (rawSrc) {
         const srcLabel =
-          rawSrc === 'primary'
+          rawSrc === OutdoorTempSource.PRIMARY
             ? 'Primary'
-            : rawSrc === 'fallback'
+            : rawSrc === OutdoorTempSource.FALLBACK
               ? 'Fallback'
-              : rawSrc === 'cached'
+              : rawSrc === OutdoorTempSource.CACHED
                 ? ageMins !== null
                   ? `Cached, ${Math.round(ageMins)}m`
                   : 'Cached'
                 : rawSrc;
         const displayVal = entityName ? `${entityName} (${srcLabel})` : srcLabel;
-        const color = rawSrc === 'primary' ? undefined : '#fbbf24';
+        const color = rawSrc === OutdoorTempSource.PRIMARY ? undefined : '#fbbf24';
         const tip = entityId
           ? `Active outdoor temperature entity: ${entityId} (${srcLabel})`
           : `Outdoor temperature source: ${srcLabel}`;
@@ -748,16 +695,17 @@ export class HvacFusionSystemCard extends LitElement {
     const outdoorSrc = String(xoverAttrs.outdoor_temp_source || '').toLowerCase();
     const outdoorEntity = xoverAttrs.outdoor_temp_entity ? String(xoverAttrs.outdoor_temp_entity) : '';
     const outdoorAge = this.parseFiniteNumber(xoverAttrs.outdoor_temp_age_minutes);
-    const showOutdoorPill = outdoorTempVal !== null || outdoorSrc === 'unavailable';
+    const showOutdoorPill =
+      outdoorTempVal !== null || outdoorSrc === OutdoorTempSource.UNAVAILABLE;
     let outdoorBadgeClass = 'badge-outdoor';
     let outdoorBadgeText = '';
     let outdoorTooltip = '';
     if (outdoorTempVal !== null) {
       const tempStr = `${outdoorTempVal.toFixed(1)} °F`;
-      if (outdoorSrc === 'fallback') {
+      if (outdoorSrc === OutdoorTempSource.FALLBACK) {
         outdoorBadgeClass = 'badge-outdoor-warn';
         outdoorBadgeText = `⚠️ Outside: ${tempStr} (Fallback)`;
-      } else if (outdoorSrc === 'cached') {
+      } else if (outdoorSrc === OutdoorTempSource.CACHED) {
         outdoorBadgeClass = 'badge-outdoor-warn';
         outdoorBadgeText = `⚠️ Outside: ${tempStr} (Cached)`;
       } else {
@@ -766,11 +714,14 @@ export class HvacFusionSystemCard extends LitElement {
       const entityLabel = outdoorEntity
         ? String(this.hass?.states?.[outdoorEntity]?.attributes?.friendly_name || outdoorEntity)
         : '';
-      const agePart = outdoorAge !== null && outdoorSrc === 'cached' ? ` · ${Math.round(outdoorAge)}m old` : '';
+      const agePart =
+        outdoorAge !== null && outdoorSrc === OutdoorTempSource.CACHED
+          ? ` · ${Math.round(outdoorAge)}m old`
+          : '';
       outdoorTooltip = entityLabel
-        ? `Outdoor Temperature: ${tempStr} via ${entityLabel} (${outdoorSrc || 'primary'}${agePart})`
+        ? `Outdoor Temperature: ${tempStr} via ${entityLabel} (${outdoorSrc || OutdoorTempSource.PRIMARY}${agePart})`
         : `Outdoor Temperature: ${tempStr}`;
-    } else if (outdoorSrc === 'unavailable') {
+    } else if (outdoorSrc === OutdoorTempSource.UNAVAILABLE) {
       outdoorBadgeClass = 'badge-outdoor-error';
       outdoorBadgeText = '⚠️ Outside: Unavailable';
       outdoorTooltip = 'All configured outdoor temperature sources are unavailable (fail-safe mode)';
@@ -814,7 +765,7 @@ export class HvacFusionSystemCard extends LitElement {
     const optimalRateVal = rateAttrs.optimal_cost_per_hr ?? rateState?.state;
     const optimalPillLabel = hasOverhead ? 'Optimal:' : 'Optimized:';
 
-    const formatSavingsPct = (savedVal: any, baselineVal: any): string => {
+    const formatSavingsPct = (savedVal: unknown, baselineVal: unknown): string => {
       const saved = this.parseFiniteNumber(savedVal);
       const base = this.parseFiniteNumber(baselineVal);
       if (saved === null || base === null || base <= 0) {
