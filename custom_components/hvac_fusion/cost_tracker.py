@@ -668,8 +668,8 @@ class CostTracker:
             total_heat_loss_btu += load_btu
             mmbtu_hr = load_btu / 1_000_000.0
 
-            hp_costs: list[float] = []
-            fuel_costs: list[float] = []
+            hp_emitter_ids: list[str] = []
+            fuel_emitter_ids: list[str] = []
             unit_costs: dict[str, float] = {}
             active_unit_costs: dict[str, float] = {}
             emitter_by_id: dict[str, Any] = {}
@@ -798,33 +798,18 @@ class CostTracker:
                 active_unit_costs[emitter.id] = active_cost
 
                 if isinstance(producer, InverterHeatPumpProducer):
-                    hp_costs.append(cost_mmbtu)
+                    hp_emitter_ids.append(emitter.id)
                 else:
-                    fuel_costs.append(cost_mmbtu)
+                    fuel_emitter_ids.append(emitter.id)
 
-            # When a space has an HP emitter that is locked out by low ambient,
-            # the pure-HP baseline falls back to COP=1.0 electric resistance heat.
-            if has_hp_emitter and not hp_costs:
-                elec_rate = tariffs.marginal_electric_cost(0.0)
-                if elec_rate > 0:
-                    hp_costs.append(elec_rate / 0.0034121416)
-
-            if not unit_costs:
-                continue
-
-            s_dir = plan.space_directives.get(space.id) if plan else None
-            active_e_ids = [
-                e_id
-                for e_id in (s_dir.active_delivery_unit_ids if s_dir else [])
-                if e_id in active_unit_costs
-            ]
-
-            if len(active_e_ids) > 1:
-                # Multi-source (e.g. rapid_recovery or capacity shortfall supplementation):
-                # compute capacity-weighted blend across active delivery units.
+            def _blend_emitter_costs(
+                e_ids: list[str], cost_map: dict[str, float]
+            ) -> float:
+                if len(e_ids) == 1:
+                    return cost_map[e_ids[0]]
                 weighted_sum = 0.0
                 weight_total = 0.0
-                for e_id in active_e_ids:
+                for e_id in e_ids:
                     em_obj, prod_obj = emitter_by_id[e_id]
                     cap_w = estimate_emitter_capacity_btu(
                         emitter=em_obj,
@@ -835,21 +820,60 @@ class CostTracker:
                         plan=plan,
                         call_minutes=boiler_call_minutes.get(prod_obj.id, 0.0),
                     )
-                    weighted_sum += active_unit_costs[e_id] * cap_w
+                    weighted_sum += cost_map[e_id] * cap_w
                     weight_total += cap_w
-                chosen_mmbtu = (
-                    (weighted_sum / weight_total)
-                    if weight_total > 0
-                    else sum(active_unit_costs[e_id] for e_id in active_e_ids)
-                    / len(active_e_ids)
+                if weight_total > 0:
+                    return weighted_sum / weight_total
+                return sum(cost_map[e_id] for e_id in e_ids) / len(e_ids)
+
+            # Blend viable emitters by source group (all viable HP heads together, all
+            # viable fuel emitters together) to match DualFuelCoordinator's source-type
+            # dispatch and avoid phantom overhead on multi-ODU spaces.
+            hp_baseline_mmbtu: float | None = (
+                _blend_emitter_costs(hp_emitter_ids, unit_costs)
+                if hp_emitter_ids
+                else None
+            )
+            # When a space has an HP emitter that is locked out by low ambient,
+            # the pure-HP baseline falls back to COP=1.0 electric resistance heat.
+            if has_hp_emitter and hp_baseline_mmbtu is None:
+                elec_rate = tariffs.marginal_electric_cost(0.0)
+                if elec_rate > 0:
+                    hp_baseline_mmbtu = elec_rate / 0.0034121416
+
+            fuel_baseline_mmbtu: float | None = (
+                _blend_emitter_costs(fuel_emitter_ids, unit_costs)
+                if fuel_emitter_ids
+                else None
+            )
+
+            if not unit_costs:
+                continue
+
+            active_group_costs: list[float] = []
+            if hp_emitter_ids:
+                active_group_costs.append(
+                    _blend_emitter_costs(hp_emitter_ids, active_unit_costs)
                 )
-            elif len(active_e_ids) == 1:
-                chosen_mmbtu = active_unit_costs[active_e_ids[0]]
+            if fuel_emitter_ids:
+                active_group_costs.append(
+                    _blend_emitter_costs(fuel_emitter_ids, active_unit_costs)
+                )
+
+            s_dir = plan.space_directives.get(space.id) if plan else None
+            active_e_ids = [
+                e_id
+                for e_id in (s_dir.active_delivery_unit_ids if s_dir else [])
+                if e_id in active_unit_costs
+            ]
+
+            if active_e_ids:
+                chosen_mmbtu = _blend_emitter_costs(active_e_ids, active_unit_costs)
             else:
-                chosen_mmbtu = min(unit_costs.values())
+                chosen_mmbtu = min(active_group_costs)
 
             chosen_hr = mmbtu_hr * chosen_mmbtu
-            optimal_mmbtu = min(active_unit_costs.values())
+            optimal_mmbtu = min(active_group_costs)
             optimal_hr = min(chosen_hr, mmbtu_hr * optimal_mmbtu)
             overhead_hr = max(0.0, chosen_hr - optimal_hr)
 
@@ -897,13 +921,13 @@ class CostTracker:
             elif is_rapid:
                 overhead_reasons.append(f"Rapid recovery ({space.name})")
 
-            if fuel_costs:
-                total_boiler_hr += mmbtu_hr * min(fuel_costs)
+            if fuel_baseline_mmbtu is not None:
+                total_boiler_hr += mmbtu_hr * fuel_baseline_mmbtu
                 total_chosen_with_boiler += chosen_hr
                 has_boiler_baseline = True
 
-            if hp_costs:
-                total_hp_hr += mmbtu_hr * min(hp_costs)
+            if hp_baseline_mmbtu is not None:
+                total_hp_hr += mmbtu_hr * hp_baseline_mmbtu
                 total_chosen_with_hp += chosen_hr
                 has_hp_baseline = True
 

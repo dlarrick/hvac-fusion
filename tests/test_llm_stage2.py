@@ -269,6 +269,7 @@ async def test_stage2_llm_tools_registration_and_openapi_31(
     assert by_name["hvac_fusion__delete_custom_profile"].annotations.destructive is True
     assert by_name["hvac_fusion__restore_config_backup"].annotations.destructive is True
 
+    schemas_by_name: dict[str, dict[str, Any]] = {}
     for tool in llm_tools.tools:
         schema = probatio.to_openapi(
             tool.parameters,
@@ -277,6 +278,36 @@ async def test_stage2_llm_tools_registration_and_openapi_31(
         )
         assert schema["type"] == "object"
         assert isinstance(schema["properties"], dict)
+        schemas_by_name[tool.name] = schema
+
+    sched_days = schemas_by_name["hvac_fusion__update_space_schedule"]["properties"][
+        "days"
+    ]
+    assert "monday" in sched_days["properties"]
+    assert (
+        "hvac_mode"
+        in sched_days["properties"]["monday"]["items"]["properties"]["data"][
+            "properties"
+        ]
+    )
+    cal_updates = schemas_by_name["hvac_fusion__update_calibration"]["properties"][
+        "updates"
+    ]["properties"]
+    assert {
+        "outdoor_temperature_entity",
+        "outdoor_temperature_fallback_entities",
+        "producers",
+        "spaces",
+    } <= set(cal_updates)
+    space_props = cal_updates["spaces"]["additionalProperties"]["properties"]
+    assert (
+        "hydronic_elements"
+        in (space_props["emitters"]["additionalProperties"]["properties"])
+    )
+    assert (
+        "enum"
+        in schemas_by_name["hvac_fusion__get_profile_catalog"]["properties"]["category"]
+    )
 
 
 @pytest.mark.asyncio
@@ -1510,7 +1541,7 @@ async def test_all_bundled_advisor_guides_load_offline_without_internal_jargon(
         "equipment_profile_builder",
         "fusion_commissioning_and_sensors",
         "fusion_physics_calibration",
-        "fusion_schedule_efficiency_audit",
+        "schedule_efficiency_audit",
     }
     with patch(
         "custom_components.hvac_fusion.advisor_store._get_clientsession_safe",

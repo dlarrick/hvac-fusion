@@ -1595,3 +1595,123 @@ async def test_m_new_1_2_3_coast_down_rate_dry_run_telemetry_and_hp_cost_identit
         mgr3.cost_estimates["dispatch_status"]
         == DispatchEfficiencyStatus.OPTIMIZED.value
     )
+
+
+async def test_multi_odu_space_source_group_blending_no_phantom_overhead(
+    hass: HomeAssistant,
+) -> None:
+    """Verify a 100% HP plan spanning 2 ODUs with different load fractions/COPs reports
+    OPTIMIZED and $0.00/hr overhead, while RAPID_ALL_SOURCES still isolates true overhead."""
+    from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
+    from custom_components.hvac_fusion.const import (
+        CONF_ENVELOPE_SCORE,
+        CONF_FLOOR_AREA,
+        DispatchEfficiencyStatus,
+    )
+
+    hass.services.async_register("climate", "set_hvac_mode", lambda call: None)
+    hass.services.async_register("climate", "set_temperature", lambda call: None)
+    hass.states.async_set("sensor.outdoor_temp", "45.0")
+    hass.states.async_set("sensor.f1_temp", "67.5")
+    hass.states.async_set("sensor.loft_temp", "67.5")
+
+    conf = {
+        CONF_NAME: "Multi-ODU Source Group Test",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_CONTROL_ENABLED: True,
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.25,
+            CONF_GAS_COST_PER_THERM: 2.00,
+        },
+        CONF_PRODUCERS: {
+            "odu1": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 28600.0,
+            },
+            "odu2": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 22000.0,
+            },
+            "boiler": {
+                CONF_TYPE: "modulating_boiler",
+                CONF_PROFILE: "generic/modulating_condensing_boiler.json",
+                CONF_NOMINAL_BTU: 150000.0,
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: "first_floor",
+                CONF_NAME: "First Floor",
+                CONF_TEMP_SENSOR: "sensor.f1_temp",
+                CONF_FLOOR_AREA: 800.0,
+                CONF_ENVELOPE_SCORE: 6.25,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler",
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 15000.0,
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu2",
+                        CONF_NOMINAL_BTU: 12000.0,
+                    },
+                ],
+            },
+            {
+                CONF_ID: "loft",
+                CONF_NAME: "Loft",
+                CONF_TEMP_SENSOR: "sensor.loft_temp",
+                CONF_FLOOR_AREA: 600.0,
+                CONF_ENVELOPE_SCORE: 6.25,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 12000.0,
+                    },
+                ],
+            },
+        ],
+    }
+
+    mgr = HvacFusionManager(hass, conf, entry_id="test_multi_odu_blend")
+    await mgr.async_init()
+    f1_ent = HvacFusionSpaceClimate(mgr, conf[CONF_SPACES][0])
+    f1_ent.hass = hass
+    f1_ent.async_write_ha_state = lambda *a, **kw: None
+    mgr.register_space_entity("first_floor", f1_ent)
+    loft_ent = HvacFusionSpaceClimate(mgr, conf[CONF_SPACES][1])
+    loft_ent.hass = hass
+    loft_ent.async_write_ha_state = lambda *a, **kw: None
+    mgr.register_space_entity("loft", loft_ent)
+
+    await mgr.async_evaluate()
+
+    # 1. ODU1 (First Floor + Loft) has higher load fraction than ODU2 (First Floor only),
+    # creating different COPs across the two heads — yet 100% HP plan must have 0 overhead.
+    assert mgr.cost_estimates["chosen_cost_per_hr"] > 0.0
+    assert (
+        mgr.cost_estimates["dispatch_status"]
+        == DispatchEfficiencyStatus.OPTIMIZED.value
+    )
+    assert mgr.cost_estimates["comfort_overhead_cost_per_hr"] == 0.0
+    assert mgr.cost_estimates["dispatch_overhead_reason"] is None
+    assert mgr.cost_estimates["savings_vs_heat_pump_per_hr"] == 0.0
+
+    # 2. Engaging rapid_recovery (HP + Boiler simultaneously) still isolates true overhead.
+    await f1_ent.async_set_rapid_recovery(enabled=True, duration_minutes=60)
+    assert (
+        mgr.cost_estimates["dispatch_status"]
+        == DispatchEfficiencyStatus.RAPID_RECOVERY.value
+    )
+    assert mgr.cost_estimates["comfort_overhead_cost_per_hr"] > 0.0
+    assert "Rapid recovery (First Floor)" in (
+        mgr.cost_estimates["dispatch_overhead_reason"] or ""
+    )

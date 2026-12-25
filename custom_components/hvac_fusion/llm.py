@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, override
 
 import probatio
+from homeassistant.components.climate import HVACMode
 from homeassistant.components.llm import LLMTools
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.llm import (
@@ -15,6 +16,7 @@ from homeassistant.helpers.llm import (
     ToolInput,
     ToolResult,
 )
+from hvac_crossover import BoilerResetMode, EmitterType, ProducerType
 
 from . import get_manager
 from .advisor_store import async_get_advisor_guide
@@ -31,6 +33,8 @@ from .const import (
     DEFAULT_ADVISOR_BASE_URL,
     DEFAULT_PROFILES_BASE_URL,
     DOMAIN,
+    OccupancySensorKind,
+    TempSensorKind,
 )
 from .history_io import (
     DEFAULT_MAX_HISTORY_EVENTS,
@@ -44,10 +48,279 @@ from .profile_store import (
     async_save_custom_profile,
 )
 from .profile_validator import validate_producer_profile
-from .schedule_io import async_get_space_schedules, async_update_space_schedule
+from .schedule_io import (
+    DAYS_OF_WEEK,
+    async_get_space_schedules,
+    async_update_space_schedule,
+)
 from .ui_structure import async_get_ui_structure
 
 _NON_EMPTY_STRING = probatio.All(str, probatio.Strip, probatio.NonEmpty())
+
+_PROFILE_CATALOG_CATEGORIES: tuple[str, ...] = (
+    "heat_pump",
+    ProducerType.MODULATING_BOILER.value,
+    ProducerType.ATMOSPHERIC_BOILER.value,
+    ProducerType.STEAM_BOILER.value,
+    ProducerType.FURNACE.value,
+)
+
+_SCHEDULE_HVAC_MODES: tuple[str, ...] = (
+    HVACMode.HEAT.value,
+    HVACMode.COOL.value,
+    HVACMode.HEAT_COOL.value,
+    HVACMode.OFF.value,
+)
+
+_SCHEDULE_BLOCK_SCHEMA = probatio.Schema(
+    {
+        probatio.Required(
+            "from",
+            description="Block start time in HH:MM or HH:MM:SS (e.g. '00:00:00').",
+        ): _NON_EMPTY_STRING,
+        probatio.Required(
+            "to",
+            description=(
+                "Block end time in HH:MM or HH:MM:SS (up to '24:00:00'; "
+                "must satisfy from < to with no overlaps)."
+            ),
+        ): _NON_EMPTY_STRING,
+        probatio.Required(
+            "data",
+            description=(
+                "HVAC payload matching the thermostat's supported hvac_mode from "
+                "hvac_fusion__get_space_schedules (omit cool_to on heat-only or "
+                "heat_to on cool-only systems)."
+            ),
+        ): probatio.Schema(
+            {
+                probatio.Required(
+                    "hvac_mode",
+                    description="Target HVAC mode for this block.",
+                ): probatio.In(_SCHEDULE_HVAC_MODES),
+                probatio.Optional(
+                    "heat_to",
+                    description="Heating target in °F (45.0-90.0; must satisfy heat_to <= cool_to in heat_cool).",
+                ): probatio.All(float, probatio.Range(min=45.0, max=90.0)),
+                probatio.Optional(
+                    "cool_to",
+                    description="Cooling target in °F (45.0-90.0; must satisfy heat_to <= cool_to in heat_cool).",
+                ): probatio.All(float, probatio.Range(min=45.0, max=90.0)),
+            }
+        ),
+    }
+)
+
+_SCHEDULE_DAYS_SCHEMA = probatio.Schema(
+    {
+        probatio.Optional(
+            day,
+            description=f"Complete ordered block list for {day} (omit day to preserve unchanged).",
+        ): [_SCHEDULE_BLOCK_SCHEMA]
+        for day in DAYS_OF_WEEK
+    }
+)
+
+_TEMP_SENSOR_ITEM_SCHEMA = probatio.Any(
+    _NON_EMPTY_STRING,
+    probatio.Schema(
+        {
+            probatio.Required(
+                "entity_id",
+                description="Space temperature sensor.* or climate.* entity_id.",
+            ): _NON_EMPTY_STRING,
+            probatio.Optional(
+                "kind",
+                description="Sensor placement kind ('ambient', 'wall_box', or 'emitter_onboard').",
+            ): probatio.In([k.value for k in TempSensorKind]),
+            probatio.Optional(
+                "offset_f",
+                description=(
+                    "Synthesis temperature calibration offset in °F (-15.0 to 15.0; "
+                    "t_cal = raw + offset_f, opposite sign of emitters[].offset)."
+                ),
+            ): probatio.All(float, probatio.Range(min=-15.0, max=15.0)),
+            probatio.Optional(
+                "base_weight",
+                description="Base room-synthesis weight multiplier (0.05-5.0, default 1.0).",
+            ): probatio.All(float, probatio.Range(min=0.05, max=5.0)),
+            probatio.Optional(
+                "room_id",
+                description="Optional explicit room/area ID override (<= 64 chars).",
+            ): _NON_EMPTY_STRING,
+        }
+    ),
+)
+
+_OCC_SENSOR_ITEM_SCHEMA = probatio.Any(
+    _NON_EMPTY_STRING,
+    probatio.Schema(
+        {
+            probatio.Required(
+                "entity_id",
+                description="Intra-space occupancy sensor (binary_sensor.*, light.*, switch.*, or media_player.*).",
+            ): _NON_EMPTY_STRING,
+            probatio.Optional(
+                "kind",
+                description="Occupancy sensor kind ('occupancy', 'presence', 'motion', or 'supplemental').",
+            ): probatio.In([k.value for k in OccupancySensorKind]),
+            probatio.Optional(
+                "room_id",
+                description="Optional explicit room/area ID override (<= 64 chars).",
+            ): _NON_EMPTY_STRING,
+        }
+    ),
+)
+
+_HYDRONIC_ELEMENT_SCHEMA = probatio.Schema(
+    {
+        probatio.Required(
+            "emitter_type",
+            description="Passive hydronic radiation type.",
+        ): probatio.In([e.value for e in EmitterType]),
+        probatio.Optional(
+            "length_ft",
+            description=(
+                "Active finned element length in feet (0.5-500.0). "
+                "Provide length_ft or rated_btu_at_180f (on fin_tube_baseboard, length_ft takes precedence)."
+            ),
+        ): probatio.All(float, probatio.Range(min=0.5, max=500.0)),
+        probatio.Optional(
+            "rated_btu_at_180f",
+            description="Rated output at 180°F average water temperature in BTU/hr (500-200000).",
+        ): probatio.All(float, probatio.Range(min=500.0, max=200000.0)),
+        probatio.Optional(
+            "fan_speed_factor",
+            description="Blower speed output multiplier for kickspace/hydro_air (0.2-1.5; 1.0 = High).",
+        ): probatio.All(float, probatio.Range(min=0.2, max=1.5)),
+        probatio.Optional(
+            "aquastat_cutin_f",
+            description="Snap-disc blower cut-in water temperature in °F for kickspace/hydro_air (70-160).",
+        ): probatio.All(float, probatio.Range(min=70.0, max=160.0)),
+        probatio.Optional(
+            "exponent",
+            description="Custom heat-emission delta-T exponent (0.8-2.0).",
+        ): probatio.All(float, probatio.Range(min=0.8, max=2.0)),
+    }
+)
+
+_PRODUCER_UPDATE_SCHEMA = probatio.Schema(
+    {
+        probatio.Optional(
+            "profile",
+            description="Producer profile ID ('<make>/<model>.json' or 'custom/<make>/<model>.json') matching producer category.",
+        ): _NON_EMPTY_STRING,
+        probatio.Optional(
+            "reset_mode",
+            description="Modulating boiler only: 'fixed', 'outdoor_reset', or 'demand_ramp' (or null to reset).",
+        ): probatio.Any(None, probatio.In([m.value for m in BoilerResetMode])),
+        probatio.Optional(
+            "demand_ramp_base_temp_f",
+            description="Modulating boiler only: initial CH supply temp in °F (80-180, <= max, or null to reset).",
+        ): probatio.Any(None, probatio.All(float, probatio.Range(min=80.0, max=180.0))),
+        probatio.Optional(
+            "demand_ramp_rate_f_per_min",
+            description="Modulating boiler only: CH supply ramp rate in °F/min (0.05-5.0, or null to reset).",
+        ): probatio.Any(None, probatio.All(float, probatio.Range(min=0.05, max=5.0))),
+        probatio.Optional(
+            "demand_ramp_max_temp_f",
+            description="Modulating boiler only: max CH supply temp in °F (100-200, >= base, or null to reset).",
+        ): probatio.Any(
+            None, probatio.All(float, probatio.Range(min=100.0, max=200.0))
+        ),
+        probatio.Optional(
+            "primary_flow_gpm",
+            description="Modulating boiler only: primary loop flow rate in GPM (1.0-50.0, or null to reset).",
+        ): probatio.Any(None, probatio.All(float, probatio.Range(min=1.0, max=50.0))),
+    }
+)
+
+_EMITTER_UPDATE_SCHEMA = probatio.Schema(
+    {
+        probatio.Optional(
+            "offset",
+            description=(
+                "Commanded setpoint offset in °F (-10.0 to 10.0; ideal_temp = target + offset, "
+                "opposite sign of temp_sensors[].offset_f)."
+            ),
+        ): probatio.All(float, probatio.Range(min=-10.0, max=10.0)),
+        probatio.Optional(
+            "design_gpm",
+            description="Hydronic emitter only: zone flow rate in GPM (0.5-30.0, or null to reset).",
+        ): probatio.Any(None, probatio.All(float, probatio.Range(min=0.5, max=30.0))),
+        probatio.Optional(
+            "hydronic_elements",
+            description=(
+                "Hydronic emitter only: complete replacement list of passive radiation elements "
+                "(pass all kept elements, or null/[] to clear; configure only on primary space for shared zones)."
+            ),
+        ): probatio.Any(None, [_HYDRONIC_ELEMENT_SCHEMA]),
+    }
+)
+
+_SPACE_UPDATE_SCHEMA = probatio.Schema(
+    {
+        probatio.Optional(
+            "envelope_score",
+            description="Area-normalized envelope rating (1.0-10.0, supports decimals; lower = leakier).",
+        ): probatio.All(float, probatio.Range(min=1.0, max=10.0)),
+        probatio.Optional(
+            "thermal_mass",
+            description="Thermal inertia scale (1.0-5.0, supports decimals; higher = slower coast-down/warm-up).",
+        ): probatio.All(float, probatio.Range(min=1.0, max=5.0)),
+        probatio.Optional(
+            "load_factor",
+            description="Gross heat-loss multiplier (0.2-3.0, default 1.0, or null to reset; >1.0 also scales thermal capacitance).",
+        ): probatio.Any(None, probatio.All(float, probatio.Range(min=0.2, max=3.0))),
+        probatio.Optional(
+            "temp_sensor",
+            description="Primary space temperature sensor.* or climate.* entity_id.",
+        ): _NON_EMPTY_STRING,
+        probatio.Optional(
+            "temp_sensors",
+            description=(
+                "Complete replacement list of space temperature sources (bare sensor.*/climate.* strings "
+                "or rich metadata objects); pass all kept entries, or null/[] to clear."
+            ),
+        ): probatio.Any(None, [_TEMP_SENSOR_ITEM_SCHEMA]),
+        probatio.Optional(
+            "occupancy_sensors",
+            description=(
+                "Complete replacement list of Stage-2 intra-space comfort-weighting sensors "
+                "(bare binary_sensor.*/light.*/switch.*/media_player.* strings or rich objects); "
+                "pass all kept entries, or null/[] to clear."
+            ),
+        ): probatio.Any(None, [_OCC_SENSOR_ITEM_SCHEMA]),
+        probatio.Optional(
+            "emitters",
+            description="Map of 0-based canonical emitter index strings ('0', '1', ...) from get_diagnostic_snapshot to emitter patches.",
+        ): {str: _EMITTER_UPDATE_SCHEMA},
+    }
+)
+
+_CALIBRATION_UPDATES_SCHEMA = probatio.Schema(
+    {
+        probatio.Optional(
+            "outdoor_temperature_entity",
+            description="Primary outdoor temperature sensor.* or weather.* entity_id.",
+        ): _NON_EMPTY_STRING,
+        probatio.Optional(
+            "outdoor_temperature_fallback_entities",
+            description=(
+                "Complete replacement ordered list of fallback outdoor sensor.* or weather.* entity IDs "
+                "(pass all kept entries, or null/[] to clear)."
+            ),
+        ): probatio.Any(None, [_NON_EMPTY_STRING]),
+        probatio.Optional(
+            "producers",
+            description="Map of existing producer_id to producer calibration updates.",
+        ): {str: _PRODUCER_UPDATE_SCHEMA},
+        probatio.Optional(
+            "spaces",
+            description="Map of existing space_id to space/emitter calibration updates.",
+        ): {str: _SPACE_UPDATE_SCHEMA},
+    }
+)
 
 _ADVISOR_PROMPT = (
     "HVAC Fusion advisor tools are available on this API. Call "
@@ -103,8 +376,9 @@ class GetAdvisorGuideTool(Tool):
                 "topic",
                 default="index",
                 description=(
-                    "Guide slug to fetch (e.g. 'equipment_profile_builder'), "
-                    "or 'index' to list all compatible guides."
+                    "Guide slug to fetch (e.g. 'equipment_profile_builder', "
+                    "'fusion_commissioning_and_sensors', 'fusion_physics_calibration', "
+                    "'schedule_efficiency_audit'), or 'index' to list all compatible guides."
                 ),
             ): _NON_EMPTY_STRING,
         }
@@ -140,11 +414,8 @@ class GetProfileCatalogTool(Tool):
         {
             probatio.Optional(
                 "category",
-                description=(
-                    "Optional category filter: 'heat_pump', 'modulating_boiler', "
-                    "'atmospheric_boiler', 'steam_boiler', or 'furnace'."
-                ),
-            ): _NON_EMPTY_STRING,
+                description="Optional producer category filter.",
+            ): probatio.In(_PROFILE_CATALOG_CATEGORIES),
             probatio.Optional(
                 "query",
                 description=(
@@ -160,7 +431,10 @@ class GetProfileCatalogTool(Tool):
         self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
     ) -> ToolResult:
         """Fetch filtered profile catalog."""
-        args = self.parameters(tool_input.tool_args)
+        try:
+            args = self.parameters(tool_input.tool_args)
+        except probatio.Invalid as err:
+            return ToolResult(data={"error": str(err)}, error=True)
         result = await async_get_profile_catalog(
             hass,
             base_url=_resolve_profiles_base_url(hass),
@@ -429,7 +703,9 @@ class GetStateHistoryTool(Tool):
                 "entity_ids",
                 description=(
                     "Optional subset of HVAC Fusion-scoped entity IDs to query "
-                    "(see scoped_history_entities in get_diagnostic_snapshot)."
+                    "(see scoped_history_entities in get_diagnostic_snapshot; omit for all scoped entities). "
+                    "For multi-day calibration windows, query 1 space at a time in 2-3 day chunks "
+                    "to stay under the 1,000-event cap."
                 ),
             ): [_NON_EMPTY_STRING],
             probatio.Optional(
@@ -514,9 +790,7 @@ class UpdateSpaceScheduleTool(Tool):
         "Update one or more days of an editable native Home Assistant storage schedule "
         "attached to an HVAC Fusion space preset. Omitted weekdays are preserved. "
         "Refuses edits to Butler-owned schedules, YAML schedules, foreign non-HVAC "
-        "schedules, or schedules locked in the UI. Each block requires 'from', 'to' "
-        "(HH:MM or HH:MM:SS, non-overlapping, from < to), and 'data': "
-        "{hvac_mode, heat_to, cool_to}."
+        "schedules, or schedules locked in the UI."
     )
     annotations = ToolAnnotations(
         read_only=False, destructive=False, idempotent=True, open_world=False
@@ -531,10 +805,10 @@ class UpdateSpaceScheduleTool(Tool):
             probatio.Required(
                 "days",
                 description=(
-                    "Object keyed by weekday names ('monday'..'sunday') mapping to "
-                    "lists of {from, to, data: {hvac_mode, heat_to?, cool_to?}} blocks."
+                    "Weekday updates ('monday'..'sunday'); include only weekdays you are "
+                    "changing—omitted weekdays are preserved."
                 ),
-            ): dict,
+            ): _SCHEDULE_DAYS_SCHEMA,
         }
     )
 
@@ -543,7 +817,10 @@ class UpdateSpaceScheduleTool(Tool):
         self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
     ) -> ToolResult:
         """Validate and write updated schedule blocks."""
-        args = self.parameters(tool_input.tool_args)
+        try:
+            args = self.parameters(tool_input.tool_args)
+        except probatio.Invalid as err:
+            return ToolResult(data={"error": str(err)}, error=True)
         manager = get_manager(hass)
         if manager is None:
             return ToolResult(
@@ -577,14 +854,10 @@ class UpdateCalibrationTool(Tool):
             probatio.Required(
                 "updates",
                 description=(
-                    "Object containing any subset of 'outdoor_temperature_entity', "
-                    "'outdoor_temperature_fallback_entities', "
-                    "'producers' ({producer_id: {profile?, reset_mode?, demand_ramp_*?, primary_flow_gpm?}}), "
-                    "and 'spaces' ({space_id: {envelope_score?, thermal_mass?, load_factor?, "
-                    "temp_sensor?, temp_sensors?, occupancy_sensors?, emitters?: {'0': {offset?, design_gpm?, hydronic_elements?}}}}). "
-                    "Pass {} to record a commissioning/verification note without changing parameters."
+                    "Calibration patch object (pass {} to record a commissioning/verification "
+                    "note without changing parameters). List fields replace the full list."
                 ),
-            ): dict,
+            ): _CALIBRATION_UPDATES_SCHEMA,
             probatio.Required(
                 "note",
                 description=(
@@ -600,7 +873,10 @@ class UpdateCalibrationTool(Tool):
         self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext
     ) -> ToolResult:
         """Validate and persist bounded calibration changes."""
-        args = self.parameters(tool_input.tool_args)
+        try:
+            args = self.parameters(tool_input.tool_args)
+        except probatio.Invalid as err:
+            return ToolResult(data={"error": str(err)}, error=True)
         manager = get_manager(hass)
         entry = get_active_config_entry(hass, manager)
         if entry is None:
