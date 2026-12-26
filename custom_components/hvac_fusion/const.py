@@ -1,12 +1,16 @@
-"""Constants for the HVAC Fusion integration."""
+"""Constants, enums, bounds, and pure-Python utility helpers for HVAC Fusion."""
 
-from datetime import timedelta
-from enum import Enum, StrEnum
+from __future__ import annotations
+
+import math
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Any
 
 DOMAIN = "hvac_fusion"
 
 
-class DispatchEfficiencyStatus(str, Enum):
+class DispatchEfficiencyStatus(StrEnum):
     """Economic efficiency classification of the current dispatch plan."""
 
     OPTIMIZED = "optimized"
@@ -14,7 +18,7 @@ class DispatchEfficiencyStatus(str, Enum):
     SUBOPTIMAL = "suboptimal"
 
 
-class ProducerStatus(str, Enum):
+class ProducerStatus(StrEnum):
     """Operational state reported by HvacFusionProducerSensor."""
 
     IDLE = "idle"
@@ -22,14 +26,22 @@ class ProducerStatus(str, Enum):
     COOLING = "cooling"
     ACTIVE = "active"
     LOCKED_OUT = "locked_out"
+    OFFLINE = "offline"
 
 
-class EmitterConfigType(str, Enum):
+class EmitterConfigType(StrEnum):
     """Configured emitter hardware category in space config."""
 
     MINI_SPLIT = "mini_split"
     HYDRONIC = "hydronic"
     FURNACE = "furnace"
+
+
+class ComfortBoostFeeling(StrEnum):
+    """Direction of a temporary space comfort boost request."""
+
+    TOO_COLD = "too_cold"
+    TOO_HOT = "too_hot"
 
 
 class OutdoorTempSource(StrEnum):
@@ -100,6 +112,7 @@ class RecoveryRateUnavailableReason(StrEnum):
     """Reason a modeled space recovery rate could not be computed for a source."""
 
     LOCKED_OUT_BELOW_OPERATING_ENVELOPE = "locked_out_below_operating_envelope"
+    PRODUCER_OFFLINE = "producer_offline"
     HYDRONIC_ELEMENTS_NOT_CONFIGURED = "hydronic_elements_not_configured"
     SHARED_BOILER_SECONDARY = "shared_boiler_secondary"
     NON_MODULATING_BOILER = "non_modulating_boiler"
@@ -126,9 +139,26 @@ class HistoryEntityRole(StrEnum):
     OUTDOOR_SENSOR = "outdoor_sensor"
 
 
+def as_utc(dt: datetime) -> datetime:
+    """Normalize a datetime to timezone-aware UTC (assuming UTC if naive)."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def parse_finite_float(val: Any) -> float | None:
+    """Parse a finite non-boolean numeric value, returning None if invalid."""
+    if isinstance(val, bool) or not isinstance(val, (int, float, str)):
+        return None
+    try:
+        parsed = float(val)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
 CONF_OUTDOOR_TEMPERATURE_ENTITY = "outdoor_temperature_entity"
 CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES = "outdoor_temperature_fallback_entities"
-CONF_SOLAR_EXPORT_ENTITY = "solar_export_entity"
 
 OUTDOOR_TEMP_STALE_AFTER = timedelta(hours=2)
 OUTDOOR_TEMP_READING_TTL = timedelta(minutes=90)
@@ -156,6 +186,25 @@ EMITTER_OFF_MAX_BIAS_F = 10.0
 EMITTER_OFF_UNKNOWN_OUTDOOR_BIAS_F = 5.0
 OUTLIER_MEDIAN_DEVIATION_F = 4.0
 SYNTHESIS_DEGRADED_UNCERTAINTY_F = 2.5
+
+# Shared numeric validation bounds (Config Flow, MCP schemas, calibration & schedule I/O)
+MIN_SETPOINT_F = 45.0
+MAX_SETPOINT_F = 90.0
+MIN_ENVELOPE_SCORE = 1.0
+MAX_ENVELOPE_SCORE = 10.0
+MIN_THERMAL_MASS = 1.0
+MAX_THERMAL_MASS = 5.0
+MIN_LOAD_FACTOR = 0.2
+MAX_LOAD_FACTOR = 3.0
+MIN_PRIORITY = 1
+MAX_PRIORITY = 10
+MIN_BOILER_FLOW_GPM = 1.0
+MAX_BOILER_FLOW_GPM = 40.0
+MIN_ZONE_FLOW_GPM = 0.5
+MAX_ZONE_FLOW_GPM = 25.0
+MIN_EMITTER_OFFSET_F = -15.0
+MAX_EMITTER_OFFSET_F = 15.0
+
 CONF_TARIFFS = "tariffs"
 CONF_GAS_COST_PER_THERM = "gas_cost_per_therm"
 CONF_PROPANE_COST_PER_GAL = "propane_cost_per_gal"
@@ -179,10 +228,13 @@ CONF_HYDRONIC_ELEMENTS = "hydronic_elements"
 CONF_DESIGN_GPM = "design_gpm"
 CONF_HEAT_PUMP_SAFETY_BAND_F = "heat_pump_safety_band_f"
 DEFAULT_HEAT_PUMP_SAFETY_BAND_F = 5.0
+CONF_FREEZE_PROTECTION_TEMP_F = "freeze_protection_temp_f"
+DEFAULT_FREEZE_PROTECTION_TEMP_F = 45.0
+MIN_FREEZE_PROTECTION_TEMP_F = 0.0
+MAX_FREEZE_PROTECTION_TEMP_F = 60.0
+CONF_OFFLINE = "offline"
 
 # Generic modulating boiler defaults (matching hvac_crossover.ModulatingBoilerProducer).
-# System-specific overrides (demand-ramp curves, primary flow, hydronic elements, load_factor)
-# are configured explicitly via Options -> Advanced or the MCP calibration tools.
 DEFAULT_BOILER_PRIMARY_FLOW_GPM = 12.0
 DEFAULT_DEMAND_RAMP_BASE_TEMP_F = 135.0
 DEFAULT_DEMAND_RAMP_RATE_F_PER_MIN = 0.5  # 10°F per 20 minutes continuous rate
@@ -220,16 +272,6 @@ CONF_PROFILE = "profile"
 CONF_RATED_AFUE = "rated_afue"
 CONF_MIN_FIRE_BTU = "min_fire_btu"
 CONF_OFFSET = "offset"
-# Offset modifies the *commanded target setpoint* sent to physical devices:
-# commanded_target = space_target + offset
-# It does NOT alter the reported space temperature reading.
-# Sign conventions:
-# - HEATING:
-#   - Room too warm (overheating): use NEGATIVE offset (e.g. -2.0) to command a lower setpoint.
-#   - Room too cold (underheating, e.g. ceiling sensor reads warm): use POSITIVE offset (+2.0).
-# - COOLING:
-#   - Room too warm (undercooling): use NEGATIVE offset (e.g. -2.0) to command a lower setpoint.
-#   - Room too cold (overcooling): use POSITIVE offset (+2.0) to command a higher setpoint.
 
 CONF_EVALUATION_INTERVAL_MINUTES = "evaluation_interval_minutes"
 DEFAULT_EVALUATION_INTERVAL_MINUTES = 5

@@ -4,6 +4,13 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.const import (
+    CONF_ID,
+    CONF_NAME,
+)
+from homeassistant.core import HomeAssistant, State
+from pytest_homeassistant.common import MockConfigEntry
+
 from custom_components.hvac_fusion import (
     DOMAIN,
     HvacFusionManager,
@@ -32,12 +39,6 @@ from custom_components.hvac_fusion.sensor import (
     HvacFusionProducerSensor,
     _build_cost_sensors,
 )
-from homeassistant.const import (
-    CONF_ID,
-    CONF_NAME,
-)
-from homeassistant.core import HomeAssistant, State
-from pytest_homeassistant.common import MockConfigEntry
 
 
 @pytest.mark.asyncio
@@ -309,6 +310,9 @@ async def test_producer_sensor_active_delivery_units_no_cross_contamination(
 ) -> None:
     """Test that producer status sensors strictly isolate their own delivery units across multiple producer types."""
     from unittest.mock import MagicMock
+
+    from homeassistant.const import CONF_ENTITY_ID, CONF_ID
+
     from custom_components.hvac_fusion.const import (
         CONF_EMITTERS,
         CONF_PRODUCER,
@@ -316,7 +320,6 @@ async def test_producer_sensor_active_delivery_units_no_cross_contamination(
         CONF_TEMP_SENSOR,
         CONF_ZONE_ID,
     )
-    from homeassistant.const import CONF_ENTITY_ID, CONF_ID
 
     conf = {
         CONF_NAME: "Multi-Producer Multi-Emitter System",
@@ -975,12 +978,13 @@ async def test_like_for_like_cop_and_stacked_cost_decomposition(
     hass: HomeAssistant,
 ) -> None:
     """Verify live break_even_cop, load-aware ODU current_cop, safety_lockout, and 4-way stacked cost sensors."""
+    from homeassistant.components.sensor import SensorStateClass
+
     from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
     from custom_components.hvac_fusion.const import (
         CONF_ZONE_ID,
         DispatchEfficiencyStatus,
     )
-    from homeassistant.components.sensor import SensorStateClass
 
     hass.states.async_set("sensor.outdoor_temp", "38.0")
     hass.states.async_set("sensor.ff_temp", "64.0")
@@ -1124,10 +1128,11 @@ async def test_h2_total_increasing_restore_prevents_restart_reset(
     """Verify H2: opt-in TOTAL_INCREASING sensors restore their own state before writing initial state."""
     from unittest.mock import AsyncMock
 
+    from homeassistant.components.sensor import SensorStateClass
+
     from custom_components.hvac_fusion.sensor import (
         HvacFusionCumulativeCostMatrixSensor,
     )
-    from homeassistant.components.sensor import SensorStateClass
 
     manager = MagicMock(spec=HvacFusionManager)
     manager.entry_id = "test_restore"
@@ -1715,3 +1720,271 @@ async def test_multi_odu_space_source_group_blending_no_phantom_overhead(
     assert "Rapid recovery (First Floor)" in (
         mgr.cost_estimates["dispatch_overhead_reason"] or ""
     )
+
+
+@pytest.mark.asyncio
+async def test_multizone_boiler_plus_loft_no_phantom_dispatch_constraint(
+    hass: HomeAssistant,
+) -> None:
+    """Verify First Floor + Loft at 32°F reports OPTIMIZED and $0.00/hr overhead with
+    no phantom 'Dispatch constraint (Loft)' from CostTracker/coordinator divergence."""
+    from custom_components.hvac_fusion.const import (
+        CONF_ENVELOPE_SCORE,
+        CONF_FLOOR_AREA,
+        CONF_HYDRONIC_ELEMENTS,
+        CONF_ZONE_ID,
+        DispatchEfficiencyStatus,
+    )
+
+    hass.services.async_register("climate", "set_hvac_mode", lambda call: None)
+    hass.services.async_register("climate", "set_temperature", lambda call: None)
+    hass.states.async_set("sensor.outdoor_temp", "32.0")
+    hass.states.async_set("sensor.f1_temp", "68.1")
+    hass.states.async_set("sensor.loft_temp", "64.97")
+
+    conf = {
+        CONF_NAME: "Loft Dispatch Constraint Regression",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_CONTROL_ENABLED: True,
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.26,
+            CONF_GAS_COST_PER_THERM: 1.88,
+        },
+        CONF_PRODUCERS: {
+            "boiler": {
+                CONF_TYPE: "modulating_boiler",
+                CONF_PROFILE: "generic/modulating_condensing_boiler.json",
+                CONF_NOMINAL_BTU: 150000.0,
+            },
+            "odu1": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 28600.0,
+            },
+            "odu2": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 22000.0,
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: "first_floor",
+                CONF_NAME: "First Floor",
+                CONF_TEMP_SENSOR: "sensor.f1_temp",
+                CONF_FLOOR_AREA: 800.0,
+                CONF_ENVELOPE_SCORE: 6.25,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler",
+                        CONF_ZONE_ID: "z1",
+                        CONF_HYDRONIC_ELEMENTS: [
+                            {"emitter_type": "fin_tube_baseboard", "length_ft": 31.0},
+                            {
+                                "emitter_type": "kickspace",
+                                "rated_btu_at_180f": 12045.0,
+                                "fan_speed_factor": 0.85,
+                                "aquastat_cutin_f": 110.0,
+                            },
+                        ],
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 15000.0,
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu2",
+                        CONF_NOMINAL_BTU: 12000.0,
+                    },
+                ],
+            },
+            {
+                CONF_ID: "loft",
+                CONF_NAME: "Loft",
+                CONF_TEMP_SENSOR: "sensor.loft_temp",
+                CONF_FLOOR_AREA: 600.0,
+                CONF_ENVELOPE_SCORE: 6.25,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler",
+                        CONF_ZONE_ID: "z3",
+                        CONF_HYDRONIC_ELEMENTS: [
+                            {"emitter_type": "fin_tube_baseboard", "length_ft": 46.0},
+                        ],
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 12000.0,
+                    },
+                ],
+            },
+        ],
+    }
+
+    mgr = HvacFusionManager(hass, conf, entry_id="test_loft_no_phantom")
+    await mgr.async_init()
+    await mgr.async_evaluate()
+
+    assert mgr.cost_estimates["chosen_cost_per_hr"] > 0.0
+    assert (
+        mgr.cost_estimates["dispatch_status"]
+        == DispatchEfficiencyStatus.OPTIMIZED.value
+    )
+    assert mgr.cost_estimates["comfort_overhead_cost_per_hr"] == 0.0
+    assert mgr.cost_estimates["dispatch_overhead_reason"] is None
+    assert (
+        mgr.cost_estimates["chosen_cost_per_hr"]
+        == mgr.cost_estimates["optimal_cost_per_hr"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_freeze_protection_and_producer_offline_end_to_end(
+    hass: HomeAssistant,
+) -> None:
+    """Verify freeze-protection actuation (even when space is OFF), dry-run suppression,
+    all-offline safety guard, producer sensor OFFLINE state, and unavailable-entity silence."""
+    from homeassistant.components.climate import HVACAction, HVACMode
+
+    from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
+    from custom_components.hvac_fusion.const import (
+        CONF_FREEZE_PROTECTION_TEMP_F,
+        CONF_OFFLINE,
+        CONF_ZONE_ID,
+        ProducerStatus,
+        RecoveryRateUnavailableReason,
+    )
+    from custom_components.hvac_fusion.cost_tracker import (
+        estimate_space_recovery_rates,
+    )
+    from custom_components.hvac_fusion.sensor import HvacFusionProducerSensor
+
+    service_calls: list[tuple[str, dict]] = []
+    hass.services.async_register(
+        "climate",
+        "set_hvac_mode",
+        lambda call: service_calls.append(("set_hvac_mode", dict(call.data))),
+    )
+    hass.services.async_register(
+        "climate",
+        "set_temperature",
+        lambda call: service_calls.append(("set_temperature", dict(call.data))),
+    )
+    hass.states.async_set("sensor.outdoor_temp", "20.0")
+    hass.states.async_set("sensor.room_temp", "43.0")
+    hass.states.async_set(
+        "climate.room_boiler", "off", {"min_temp": 45, "max_temp": 85}
+    )
+    hass.states.async_set("climate.room_hp", "unavailable")
+
+    base_conf = {
+        CONF_NAME: "Freeze & Offline Test",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_CONTROL_ENABLED: True,
+        CONF_FREEZE_PROTECTION_TEMP_F: 45.0,
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.25,
+            CONF_GAS_COST_PER_THERM: 1.80,
+        },
+        CONF_PRODUCERS: {
+            "boiler": {
+                CONF_NAME: "Boiler",
+                CONF_TYPE: "modulating_boiler",
+                CONF_PROFILE: "generic/modulating_condensing_boiler.json",
+                CONF_NOMINAL_BTU: 150000.0,
+            },
+            "odu1": {
+                CONF_NAME: "ODU 1",
+                CONF_TYPE: "heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 24000.0,
+                CONF_OFFLINE: True,
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: "room",
+                CONF_NAME: "Room",
+                CONF_TEMP_SENSOR: "sensor.room_temp",
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler",
+                        CONF_ZONE_ID: "z1",
+                        "entity_id": "climate.room_boiler",
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 12000.0,
+                        "entity_id": "climate.room_hp",
+                    },
+                ],
+            }
+        ],
+    }
+
+    # 1. Live mode, space scheduled OFF, room at 43F (< 45F), ODU1 offline ->
+    #    fires online boiler, does NOT touch offline/unavailable HP, reports OFFLINE sensor!
+    mgr = HvacFusionManager(hass, base_conf, entry_id="test_fp_live")
+    await mgr.async_init()
+    space_ent = HvacFusionSpaceClimate(mgr, base_conf[CONF_SPACES][0])
+    space_ent._attr_hvac_mode = HVACMode.OFF
+    mgr.register_space_entity("room", space_ent)
+
+    odu_prod = mgr.topology.get_producer("odu1")
+    odu_sensor = HvacFusionProducerSensor(mgr, odu_prod)
+    assert odu_sensor.native_value == ProducerStatus.OFFLINE.value
+    assert odu_sensor.extra_state_attributes["offline"] is True
+
+    rates = estimate_space_recovery_rates(mgr.topology, 20.0, {"room": 43.0})
+    assert (
+        rates["room"]["sources"]["heat_pump"]["note"]
+        == RecoveryRateUnavailableReason.PRODUCER_OFFLINE.value
+    )
+
+    await mgr.async_evaluate()
+    assert any(
+        svc == "set_hvac_mode"
+        and data.get("entity_id") == "climate.room_boiler"
+        and data.get("hvac_mode") == "heat"
+        for svc, data in service_calls
+    )
+    assert not any(
+        data.get("entity_id") == "climate.room_hp" for _, data in service_calls
+    )
+    assert space_ent.hvac_action == HVACAction.HEATING
+
+    # 2. Dry-run mode (control_enabled=False): ZERO physical service calls sent even at 43F
+    service_calls.clear()
+    dry_conf = {**base_conf, CONF_CONTROL_ENABLED: False}
+    mgr_dry = HvacFusionManager(hass, dry_conf, entry_id="test_fp_dry")
+    await mgr_dry.async_init()
+    space_ent_dry = HvacFusionSpaceClimate(mgr_dry, dry_conf[CONF_SPACES][0])
+    space_ent_dry._attr_hvac_mode = HVACMode.OFF
+    mgr_dry.register_space_entity("room", space_ent_dry)
+    await mgr_dry.async_evaluate()
+    assert service_calls == []
+
+    # 3. All producers offline: freeze protection sends ZERO heating calls and leaves space OFF
+    service_calls.clear()
+    all_off_conf = {
+        **base_conf,
+        CONF_PRODUCERS: {
+            "boiler": {**base_conf[CONF_PRODUCERS]["boiler"], CONF_OFFLINE: True},
+            "odu1": {**base_conf[CONF_PRODUCERS]["odu1"], CONF_OFFLINE: True},
+        },
+    }
+    mgr_off = HvacFusionManager(hass, all_off_conf, entry_id="test_fp_all_off")
+    await mgr_off.async_init()
+    space_ent_off = HvacFusionSpaceClimate(mgr_off, all_off_conf[CONF_SPACES][0])
+    space_ent_off._attr_hvac_mode = HVACMode.OFF
+    mgr_off.register_space_entity("room", space_ent_off)
+    await mgr_off.async_evaluate()
+    assert service_calls == []
+    assert space_ent_off.hvac_action == HVACAction.OFF

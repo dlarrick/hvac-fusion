@@ -121,6 +121,9 @@ def build_ui_structure(strings_data: dict[str, Any]) -> dict[str, Any]:
     safety_band_label = options_steps["policies_menu"]["sections"]["limits_section"][
         "data"
     ]["heat_pump_safety_band_f"]
+    freeze_prot_label = options_steps["policies_menu"]["sections"]["limits_section"][
+        "data"
+    ]["freeze_protection_temp_f"]
 
     menus: dict[str, Any] = {
         "global_settings": {
@@ -154,7 +157,7 @@ def build_ui_structure(strings_data: dict[str, Any]) -> dict[str, Any]:
                         exclude_fields=_PRODUCER_PROFILE_ALIASES,
                         collapsed_sections=frozenset({"advanced_section"}),
                         notes=[
-                            "Advanced / Calibrated Parameters section is shown (collapsed) only for modulating boilers.",
+                            "Advanced / Calibrated Parameters section is shown (collapsed) for all producers (containing the offline maintenance toggle, plus boiler supply-reset fields for modulating boilers).",
                             f"Deletion is a checkbox at the bottom of this form ('{producer_delete_label}'); deleting a producer also removes emitters bound to it.",
                         ],
                     ),
@@ -272,7 +275,7 @@ def build_ui_structure(strings_data: dict[str, Any]) -> dict[str, Any]:
                 options_steps,
                 "policies_menu",
                 notes=[
-                    "Tariff and Operating Limits sections are shown dynamically based on configured producer types and fuels (e.g., Gas/Propane/Oil sections appear only when a producer uses that fuel; Operating Limits appears only when a heat pump is configured).",
+                    "Tariff sections are shown dynamically based on configured producer types and fuels (e.g., Gas/Propane/Oil sections appear only when a producer uses that fuel). Operating & Safety Limits is always shown (Heat Pump Low Ambient Safety Band appears inside it only when a heat pump is configured).",
                 ],
             ),
         },
@@ -325,6 +328,10 @@ def build_ui_structure(strings_data: dict[str, Any]) -> dict[str, Any]:
             "change_heat_pump_safety_band": (
                 f"{entry_path} -> {policies_label} -> '{limits_sec_name}' -> "
                 f"'{safety_band_label}' -> submit -> '{finish_label}'"
+            ),
+            "change_freeze_protection_threshold": (
+                f"{entry_path} -> {policies_label} -> '{limits_sec_name}' -> "
+                f"'{freeze_prot_label}' -> submit -> '{finish_label}'"
             ),
         },
         "menus": menus,

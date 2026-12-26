@@ -1423,20 +1423,21 @@ async def test_adversarial_regression_guards(
     assert ff_attrs["phase"] == "dual_fuel"
     assert ff_attrs["current_boost"] == 2.0
 
-    # Whitespace-only entity_ids rejected both at probatio schema and history_io helper layer
-    with pytest.raises(probatio.error.MultipleInvalid):
-        await hist_tool.async_call(
-            hass,
-            ToolInput(
-                tool_name=hist_tool.name,
-                tool_args={
-                    "start_time": t0.isoformat(),
-                    "end_time": t1.isoformat(),
-                    "entity_ids": ["   "],
-                },
-            ),
-            ctx,
-        )
+    # Whitespace-only entity_ids rejected both at tool schema (ToolResult error) and history_io helper layer
+    h_ws_tool = await hist_tool.async_call(
+        hass,
+        ToolInput(
+            tool_name=hist_tool.name,
+            tool_args={
+                "start_time": t0.isoformat(),
+                "end_time": t1.isoformat(),
+                "entity_ids": ["   "],
+            },
+        ),
+        ctx,
+    )
+    assert h_ws_tool.error is True
+    assert "error" in h_ws_tool.data
     h_ws_direct = await async_get_hvac_state_history(
         hass,
         manager,
@@ -2074,3 +2075,113 @@ async def test_mcp_profile_catalog_and_get_profile_tools(
             ctx,
         )
         assert p_bad.error is True
+
+
+@pytest.mark.asyncio
+async def test_mcp_producer_offline_and_gui_only_freeze_protection(
+    hass: HomeAssistant,
+) -> None:
+    """producers.<id>.offline is MCP-writable & backup-restorable; freeze_protection_temp_f is GUI-only."""
+    from custom_components.hvac_fusion.const import (
+        CONF_FREEZE_PROTECTION_TEMP_F,
+        CONF_OFFLINE,
+    )
+
+    opts = _base_options()
+    opts[CONF_FREEZE_PROTECTION_TEMP_F] = 43.0
+    entry, _, _ = await _setup_loaded_manager(hass, opts)
+    ctx = _make_llm_context()
+    llm_tools = async_get_tools(hass, ctx, LLM_API_HOME_ASSISTANT)
+    assert llm_tools is not None
+    assert "offline" in (llm_tools.prompt or "").lower()
+    by_name = {t.name: t for t in llm_tools.tools}
+
+    # Export backup while boiler is online
+    backup_res = await by_name["hvac_fusion__export_config_backup"].async_call(
+        hass,
+        ToolInput(tool_name="hvac_fusion__export_config_backup", tool_args={}),
+        ctx,
+    )
+    assert backup_res.error is False
+    backup = backup_res.data
+
+    # Mark boiler offline via update_calibration (e.g. seasonal shutdown / failure)
+    with patch.object(hass.config_entries, "async_reload", new_callable=AsyncMock):
+        off_res = await by_name["hvac_fusion__update_calibration"].async_call(
+            hass,
+            ToolInput(
+                tool_name="hvac_fusion__update_calibration",
+                tool_args={
+                    "updates": {"producers": {"boiler": {"offline": True}}},
+                    "note": "Boiler failed; route heating to heat pumps until repaired.",
+                },
+            ),
+            ctx,
+        )
+    assert off_res.error is False
+    assert off_res.data["changes"] == [
+        {"path": "producers.boiler.offline", "before": False, "after": True}
+    ]
+    assert entry.options[CONF_PRODUCERS]["boiler"][CONF_OFFLINE] is True
+
+    # Reject non-boolean offline value
+    bad_off = await by_name["hvac_fusion__update_calibration"].async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__update_calibration",
+            tool_args={
+                "updates": {"producers": {"boiler": {"offline": "yes"}}},
+                "note": "Invalid offline type",
+            },
+        ),
+        ctx,
+    )
+    assert bad_off.error is True
+
+    # Reject freeze_protection_temp_f via update_calibration (strictly GUI-only)
+    bad_fp = await by_name["hvac_fusion__update_calibration"].async_call(
+        hass,
+        ToolInput(
+            tool_name="hvac_fusion__update_calibration",
+            tool_args={
+                "updates": {CONF_FREEZE_PROTECTION_TEMP_F: 40.0},
+                "note": "Should be rejected",
+            },
+        ),
+        ctx,
+    )
+    assert bad_fp.error is True
+
+    # Modify GUI-only freeze_protection_temp_f after backup, then restore backup:
+    # boiler.offline must revert to False while freeze_protection_temp_f stays preserved
+    mutated = copy.deepcopy(dict(entry.options))
+    mutated[CONF_FREEZE_PROTECTION_TEMP_F] = 48.0
+    hass.config_entries.async_update_entry(entry, options=mutated)
+
+    with patch.object(hass.config_entries, "async_reload", new_callable=AsyncMock):
+        restore_res = await by_name["hvac_fusion__restore_config_backup"].async_call(
+            hass,
+            ToolInput(
+                tool_name="hvac_fusion__restore_config_backup",
+                tool_args={"backup": backup},
+            ),
+            ctx,
+        )
+    assert restore_res.error is False
+    assert CONF_OFFLINE not in entry.options[CONF_PRODUCERS]["boiler"]
+    assert entry.options[CONF_FREEZE_PROTECTION_TEMP_F] == 48.0
+    assert (
+        CONF_FREEZE_PROTECTION_TEMP_F in restore_res.data["preserved_gui_only_fields"]
+    )
+
+    # Confirm get_ui_structure routes freeze protection through limits_section and drops toggle_producer_offline
+    ui_res = await by_name["hvac_fusion__get_ui_structure"].async_call(
+        hass, ToolInput(tool_name="hvac_fusion__get_ui_structure", tool_args={}), ctx
+    )
+    assert ui_res.error is False
+    assert "change_freeze_protection_threshold" in ui_res.data["gui_only_tasks"]
+    assert (
+        "Operating & Safety Limits"
+        in ui_res.data["gui_only_tasks"]["change_freeze_protection_threshold"]
+    )
+    assert "toggle_producer_offline" not in ui_res.data["gui_only_tasks"]

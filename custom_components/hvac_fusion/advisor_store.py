@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
-import os
 import re
 from pathlib import Path
 from typing import Any
@@ -20,6 +18,9 @@ from .profile_store import (
     _load_json_file,
     _write_json_file,
     _write_text_file,
+    async_fetch_cached_json,
+    async_get_integration_version,
+    get_storage_subdir,
     safe_contained_path,
 )
 from .profile_validator import SLUG_RE
@@ -30,8 +31,6 @@ _SEMVER_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _BUNDLED_GUIDES_DIR = _PACKAGE_DIR / "advisor_guides"
-_MANIFEST_PATH = _PACKAGE_DIR / "manifest.json"
-_INTEGRATION_VERSION_CACHE: tuple[int, int, int] | None = None
 
 _BUNDLED_GUIDES: dict[str, dict[str, str]] = {
     "equipment_profile_builder": {
@@ -128,43 +127,16 @@ def _resolve_safe_skill_url(base_url: str, rel_url: Any) -> str | None:
     return resolved
 
 
-def _read_installed_fusion_version_sync() -> tuple[int, int, int] | None:
-    """Synchronously read the installed hvac_fusion version from manifest.json."""
-    try:
-        manifest = json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
-        return _parse_semver(manifest.get("version"))
-    except (OSError, json.JSONDecodeError):
-        return None
-
-
 async def _async_get_installed_fusion_version(
     hass: HomeAssistant,
 ) -> tuple[int, int, int] | None:
-    """Resolve and cache the installed hvac_fusion version without blocking the loop."""
-    global _INTEGRATION_VERSION_CACHE
-    if _INTEGRATION_VERSION_CACHE is not None:
-        return _INTEGRATION_VERSION_CACHE
-    parsed = await hass.async_add_executor_job(_read_installed_fusion_version_sync)
-    if parsed is not None:
-        _INTEGRATION_VERSION_CACHE = parsed
-    return parsed
+    """Resolve the installed hvac_fusion version as a comparable semver tuple."""
+    return _parse_semver(await async_get_integration_version(hass))
 
 
 def get_advisor_cache_dir(hass: HomeAssistant | None) -> Path | None:
     """Return the local .storage cache directory for hosted Advisor guides."""
-    if hass is None:
-        return None
-    config = getattr(hass, "config", None)
-    path_fn = getattr(config, "path", None)
-    if not callable(path_fn):
-        return None
-    try:
-        candidate = path_fn(".storage", DOMAIN, "advisor")
-    except Exception:  # noqa: BLE001 - safe under lightweight mocked hass
-        return None
-    if isinstance(candidate, (str, os.PathLike)):
-        return Path(candidate)
-    return None
+    return get_storage_subdir(hass, "advisor")
 
 
 def _read_contained_text(root: Path, *rel_parts: str) -> str | None:
@@ -203,65 +175,27 @@ async def _async_fetch_advisor_index(
     hass: HomeAssistant,
     base_url: str = DEFAULT_ADVISOR_BASE_URL,
 ) -> tuple[dict[str, Any] | None, AdvisorGuideSource]:
-    """Fetch hosted advisor/v1/index.json with ETag caching, falling back to cache."""
-    cache_dir = get_advisor_cache_dir(hass)
-    index_path = cache_dir / "index.json" if cache_dir else None
-    etags_path = cache_dir / "etags.json" if cache_dir else None
+    """Fetch hosted advisor/v1/index.json with anti-SSRF validation & ETag caching."""
+    index_url = _resolve_safe_skill_url(base_url, "index.json")
+    if index_url is None:
+        _LOGGER.warning("Rejected unsafe advisor base URL %r", base_url)
+        return None, AdvisorGuideSource.BUNDLED
 
-    etags: dict[str, Any] = {}
-    if etags_path is not None:
-        loaded_etags = await hass.async_add_executor_job(_load_json_file, etags_path)
-        if isinstance(loaded_etags, dict):
-            etags = loaded_etags
-
-    cached_index = (
-        await hass.async_add_executor_job(_load_json_file, index_path)
-        if index_path is not None
-        else None
+    cached_index, fetched_remote = await async_fetch_cached_json(
+        hass,
+        url=index_url,
+        cache_dir=get_advisor_cache_dir(hass),
+        cache_filename="index.json",
+        etag_key="index.json",
+        validator=lambda obj: isinstance(obj.get("skills"), list),
+        log_label="hosted advisor index",
+        warn_on_error=False,
+        session=_get_clientsession_safe(hass),
     )
-    source = AdvisorGuideSource.CACHED
-
-    session = _get_clientsession_safe(hass)
-    if session is not None:
-        normalized_base = base_url if base_url.endswith("/") else f"{base_url}/"
-        index_url = urljoin(normalized_base, "index.json")
-        cached_etag = etags.get("index.json") if cached_index is not None else None
-        try:
-            status, body, new_etag = await _fetch_with_etag(
-                session, index_url, cached_etag
-            )
-            if status == 200 and body is not None:
-                parsed = json.loads(body)
-                if isinstance(parsed, dict) and isinstance(parsed.get("skills"), list):
-                    cached_index = parsed
-                    source = AdvisorGuideSource.REMOTE
-                    if index_path is not None:
-                        await hass.async_add_executor_job(
-                            _write_text_file, index_path, body
-                        )
-                    if etags_path is not None and new_etag:
-                        etags["index.json"] = new_etag
-                        await hass.async_add_executor_job(
-                            _write_json_file, etags_path, etags
-                        )
-            elif status == 304:
-                source = AdvisorGuideSource.CACHED
-                if etags_path is not None and new_etag and new_etag != cached_etag:
-                    etags["index.json"] = new_etag
-                    await hass.async_add_executor_job(
-                        _write_json_file, etags_path, etags
-                    )
-            else:
-                _LOGGER.warning(
-                    "Unexpected HTTP %s fetching advisor index %s", status, index_url
-                )
-        except Exception as err:  # noqa: BLE001 - network errors fall back cleanly
-            _LOGGER.debug(
-                "Could not refresh hosted advisor index (%s); using cached/bundled fallback",
-                err,
-            )
-
-    if isinstance(cached_index, dict) and isinstance(cached_index.get("skills"), list):
+    if cached_index is not None:
+        source = (
+            AdvisorGuideSource.REMOTE if fetched_remote else AdvisorGuideSource.CACHED
+        )
         return cached_index, source
     return None, AdvisorGuideSource.BUNDLED
 
@@ -326,6 +260,128 @@ async def _async_load_bundled_guide(
     }
 
 
+async def _async_fetch_hosted_skill(
+    hass: HomeAssistant,
+    *,
+    cleaned_topic: str,
+    hosted_skill: dict[str, Any],
+    index_data: dict[str, Any],
+    base_url: str,
+) -> dict[str, Any] | None:
+    """Fetch or return verified cached copy of a hosted skill Markdown file."""
+    expected_sha = _normalize_sha256(hosted_skill.get("sha256"))
+    if expected_sha is None:
+        return None
+
+    cache_dir = get_advisor_cache_dir(hass)
+    skills_root = cache_dir / "skills" if cache_dir is not None else None
+    skill_path = (
+        safe_contained_path(skills_root, f"{cleaned_topic}.md")
+        if skills_root is not None
+        else None
+    )
+    etags_path = (
+        safe_contained_path(cache_dir, "etags.json") if cache_dir is not None else None
+    )
+
+    etags: dict[str, Any] = {}
+    if etags_path is not None:
+        loaded_etags = await hass.async_add_executor_job(_load_json_file, etags_path)
+        if isinstance(loaded_etags, dict):
+            etags = loaded_etags
+
+    cached_text = (
+        await hass.async_add_executor_job(
+            _read_contained_text, skills_root, f"{cleaned_topic}.md"
+        )
+        if skills_root is not None
+        else None
+    )
+    if (
+        cached_text is not None
+        and hashlib.sha256(cached_text.encode("utf-8")).hexdigest() != expected_sha
+    ):
+        cached_text = None
+
+    url_template = (
+        index_data.get("url_template")
+        if isinstance(index_data.get("url_template"), str)
+        else "skills/{id}.md"
+    )
+    raw_rel_url = hosted_skill.get("url")
+    if raw_rel_url is None:
+        raw_rel_url = url_template.format(id=cleaned_topic)
+
+    skill_url = _resolve_safe_skill_url(base_url, raw_rel_url)
+    session = _get_clientsession_safe(hass)
+    title = str(hosted_skill.get("title") or cleaned_topic)
+
+    if session is not None and skill_url is not None:
+        etag_key = f"skill:{cleaned_topic}"
+        cached_etag = etags.get(etag_key) if cached_text is not None else None
+        try:
+            status, body, new_etag = await _fetch_with_etag(
+                session, skill_url, cached_etag
+            )
+            if status == 200 and body is not None:
+                actual_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+                if actual_sha != expected_sha:
+                    _LOGGER.warning(
+                        "SHA-256 mismatch for hosted advisor guide %s; "
+                        "falling back to cached/bundled copy",
+                        cleaned_topic,
+                    )
+                else:
+                    if skill_path is not None:
+                        await hass.async_add_executor_job(
+                            _write_text_file, skill_path, body
+                        )
+                    if etags_path is not None and new_etag:
+                        etags[etag_key] = new_etag
+                        await hass.async_add_executor_job(
+                            _write_json_file, etags_path, etags
+                        )
+                    return {
+                        "id": cleaned_topic,
+                        "title": title,
+                        "source": AdvisorGuideSource.REMOTE.value,
+                        "content": body,
+                    }
+            elif status == 304 and cached_text is not None:
+                if etags_path is not None and new_etag and new_etag != cached_etag:
+                    etags[etag_key] = new_etag
+                    await hass.async_add_executor_job(
+                        _write_json_file, etags_path, etags
+                    )
+                return {
+                    "id": cleaned_topic,
+                    "title": title,
+                    "source": AdvisorGuideSource.CACHED.value,
+                    "content": cached_text,
+                }
+        except Exception as err:  # noqa: BLE001 - network errors fall back cleanly
+            _LOGGER.debug(
+                "Could not fetch hosted advisor guide %s (%s); using fallback",
+                cleaned_topic,
+                err,
+            )
+    elif skill_url is None:
+        _LOGGER.warning(
+            "Rejected unsafe hosted advisor guide URL %r for %s",
+            raw_rel_url,
+            cleaned_topic,
+        )
+
+    if cached_text is not None:
+        return {
+            "id": cleaned_topic,
+            "title": title,
+            "source": AdvisorGuideSource.CACHED.value,
+            "content": cached_text,
+        }
+    return None
+
+
 async def async_get_advisor_guide(
     hass: HomeAssistant,
     topic: str = "index",
@@ -357,118 +413,16 @@ async def async_get_advisor_guide(
                 hosted_skill = raw_skill
                 break
 
-    if hosted_skill is not None:
-        expected_sha = _normalize_sha256(hosted_skill.get("sha256"))
-        if expected_sha is not None:
-            cache_dir = get_advisor_cache_dir(hass)
-            skill_path = (
-                cache_dir / "skills" / f"{cleaned_topic}.md" if cache_dir else None
-            )
-            etags_path = cache_dir / "etags.json" if cache_dir else None
-
-            etags: dict[str, Any] = {}
-            if etags_path is not None:
-                loaded_etags = await hass.async_add_executor_job(
-                    _load_json_file, etags_path
-                )
-                if isinstance(loaded_etags, dict):
-                    etags = loaded_etags
-
-            cached_text = (
-                await hass.async_add_executor_job(
-                    _read_contained_text, cache_dir / "skills", f"{cleaned_topic}.md"
-                )
-                if cache_dir is not None
-                else None
-            )
-            if (
-                cached_text is not None
-                and hashlib.sha256(cached_text.encode("utf-8")).hexdigest()
-                != expected_sha
-            ):
-                cached_text = None
-
-            url_template = (
-                index_data.get("url_template")
-                if isinstance(index_data, dict)
-                and isinstance(index_data.get("url_template"), str)
-                else "skills/{id}.md"
-            )
-            raw_rel_url = hosted_skill.get("url")
-            if raw_rel_url is None:
-                raw_rel_url = url_template.format(id=cleaned_topic)
-
-            skill_url = _resolve_safe_skill_url(base_url, raw_rel_url)
-            session = _get_clientsession_safe(hass)
-            if session is not None and skill_url is not None:
-                etag_key = f"skill:{cleaned_topic}"
-                cached_etag = etags.get(etag_key) if cached_text is not None else None
-                try:
-                    status, body, new_etag = await _fetch_with_etag(
-                        session, skill_url, cached_etag
-                    )
-                    if status == 200 and body is not None:
-                        actual_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
-                        if actual_sha != expected_sha:
-                            _LOGGER.warning(
-                                "SHA-256 mismatch for hosted advisor guide %s; "
-                                "falling back to cached/bundled copy",
-                                cleaned_topic,
-                            )
-                        else:
-                            if skill_path is not None:
-                                await hass.async_add_executor_job(
-                                    _write_text_file, skill_path, body
-                                )
-                            if etags_path is not None and new_etag:
-                                etags[etag_key] = new_etag
-                                await hass.async_add_executor_job(
-                                    _write_json_file, etags_path, etags
-                                )
-                            return {
-                                "id": cleaned_topic,
-                                "title": str(
-                                    hosted_skill.get("title") or cleaned_topic
-                                ),
-                                "source": AdvisorGuideSource.REMOTE.value,
-                                "content": body,
-                            }
-                    elif status == 304 and cached_text is not None:
-                        if (
-                            etags_path is not None
-                            and new_etag
-                            and new_etag != cached_etag
-                        ):
-                            etags[etag_key] = new_etag
-                            await hass.async_add_executor_job(
-                                _write_json_file, etags_path, etags
-                            )
-                        return {
-                            "id": cleaned_topic,
-                            "title": str(hosted_skill.get("title") or cleaned_topic),
-                            "source": AdvisorGuideSource.CACHED.value,
-                            "content": cached_text,
-                        }
-                except Exception as err:  # noqa: BLE001 - network errors fall back cleanly
-                    _LOGGER.debug(
-                        "Could not fetch hosted advisor guide %s (%s); using fallback",
-                        cleaned_topic,
-                        err,
-                    )
-            elif skill_url is None:
-                _LOGGER.warning(
-                    "Rejected unsafe hosted advisor guide URL %r for %s",
-                    raw_rel_url,
-                    cleaned_topic,
-                )
-
-            if cached_text is not None:
-                return {
-                    "id": cleaned_topic,
-                    "title": str(hosted_skill.get("title") or cleaned_topic),
-                    "source": AdvisorGuideSource.CACHED.value,
-                    "content": cached_text,
-                }
+    if hosted_skill is not None and index_data is not None:
+        hosted = await _async_fetch_hosted_skill(
+            hass,
+            cleaned_topic=cleaned_topic,
+            hosted_skill=hosted_skill,
+            index_data=index_data,
+            base_url=base_url,
+        )
+        if hosted is not None:
+            return hosted
 
     bundled = await _async_load_bundled_guide(hass, cleaned_topic)
     if bundled is not None:

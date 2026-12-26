@@ -10,7 +10,6 @@ Strictly honors HVAC Fusion schedule guardrails:
 from __future__ import annotations
 
 import logging
-import math
 import re
 from datetime import time as dt_time
 from typing import Any
@@ -29,15 +28,21 @@ from homeassistant.const import CONF_ICON, CONF_ID, CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_PRESETS, ScheduleOrigin
+from .const import (
+    CONF_PRESETS,
+    MAX_SETPOINT_F,
+    MIN_SETPOINT_F,
+    ScheduleOrigin,
+    parse_finite_float,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 DAYS_OF_WEEK: tuple[str, ...] = tuple(CONF_ALL_DAYS)
 _BUTLER_SCHEDULE_ICON = "mdi:robot-outline"
 _TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?\Z")
-_MIN_SETPOINT_F = 45.0
-_MAX_SETPOINT_F = 90.0
+_MIN_SETPOINT_F = MIN_SETPOINT_F
+_MAX_SETPOINT_F = MAX_SETPOINT_F
 _ALLOWED_HVAC_MODES: frozenset[str] = frozenset(
     {
         HVACMode.HEAT.value,
@@ -95,11 +100,16 @@ def _resolve_storage_id(
     return None
 
 
-def _format_time_value(raw: Any) -> str:
-    """Format a time value from HA schedule blocks as HH:MM:SS."""
+def _format_time_value(raw: Any, *, is_end: bool = False) -> str:
+    """Format a time value from HA schedule blocks as HH:MM:SS (normalizing 23:59:59 end to 24:00:00)."""
     if isinstance(raw, dt_time):
+        if is_end and raw.hour == 23 and raw.minute == 59 and raw.second == 59:
+            return "24:00:00"
         return raw.strftime("%H:%M:%S")
-    return str(raw)
+    text = str(raw)
+    if is_end and text.startswith("23:59:59"):
+        return "24:00:00"
+    return text
 
 
 def _parse_time_to_seconds(raw: Any, *, field: str) -> tuple[int, str]:
@@ -126,14 +136,9 @@ def _parse_time_to_seconds(raw: Any, *, field: str) -> tuple[int, str]:
 
 def _parse_setpoint(raw: Any, field: str) -> float:
     """Parse and range-validate a finite non-boolean setpoint in °F."""
-    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
-        raise ValueError(f"'{field}' must be a finite number.")
-    try:
-        val = float(raw)
-    except (ValueError, TypeError, OverflowError) as err:
-        raise ValueError(f"'{field}' is not a valid number: {raw!r}") from err
-    if not math.isfinite(val):
-        raise ValueError(f"'{field}' must be finite.")
+    val = parse_finite_float(raw)
+    if val is None:
+        raise ValueError(f"'{field}' must be a finite number: {raw!r}")
     if not (_MIN_SETPOINT_F <= val <= _MAX_SETPOINT_F):
         raise ValueError(
             f"'{field}' ({val}) must be between {_MIN_SETPOINT_F} and {_MAX_SETPOINT_F}°F."
@@ -153,7 +158,7 @@ def _normalize_raw_blocks(raw_week: dict[str, Any]) -> dict[str, list[dict[str, 
                     continue
                 blk: dict[str, Any] = {
                     CONF_FROM: _format_time_value(item.get(CONF_FROM, "")),
-                    CONF_TO: _format_time_value(item.get(CONF_TO, "")),
+                    CONF_TO: _format_time_value(item.get(CONF_TO, ""), is_end=True),
                 }
                 if CONF_DATA in item and item[CONF_DATA] is not None:
                     blk[CONF_DATA] = item[CONF_DATA]

@@ -3,9 +3,12 @@ import {
   HAScheduleBlock,
   HAScheduleItem,
   HomeAssistant,
+  HvacMode,
+  HvacModeValue,
   InternalBlock,
   ScheduleDay
 } from '../types';
+import { emptyWeekBlocks } from '../utils/schedule-geometry';
 import { minutesToTimeString, timeStringToMinutes } from '../utils/time';
 
 // Global broadcast channel & window event bus for synchronizing schedule cards
@@ -150,7 +153,7 @@ export async function updateHASchedule(
   icon?: string
 ): Promise<void> {
   latestHass = hass;
-  const payload: { type: string; [key: string]: any } = {
+  const payload: { type: string; [key: string]: unknown } = {
     type: 'schedule/update',
     schedule_id: scheduleId,
     name,
@@ -165,16 +168,17 @@ export async function updateHASchedule(
   notifyScheduleUpdated(scheduleId);
 }
 
-export function isClimatePayload(data: any): boolean {
+export function isClimatePayload(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
+  const rec = data as Record<string, unknown>;
   return (
-    data.hvac_mode !== undefined ||
-    data.mode !== undefined ||
-    data.heat_to !== undefined ||
-    data.cool_to !== undefined ||
-    data.target_temp_low !== undefined ||
-    data.target_temp_high !== undefined ||
-    data.temperature !== undefined
+    rec.hvac_mode !== undefined ||
+    rec.mode !== undefined ||
+    rec.heat_to !== undefined ||
+    rec.cool_to !== undefined ||
+    rec.target_temp_low !== undefined ||
+    rec.target_temp_high !== undefined ||
+    rec.temperature !== undefined
   );
 }
 
@@ -210,11 +214,8 @@ export async function findScheduleInList(
   const fullEntityId = entityId.startsWith('schedule.') ? entityId : `schedule.${entityId}`;
   const shortId = entityId.replace(/^schedule\./, '');
 
-  // 1. Direct match (if storage ID matches entity_id or shortId)
-  const direct = list.find((s) => s.id === fullEntityId || s.id === shortId);
-  if (direct) return direct;
-
-  // 2. Look up in Home Assistant Entity Registry via WebSocket: entity_id -> unique_id (= storage item id)
+  // 1. Always resolve via Home Assistant Entity Registry first: entity_id -> unique_id (= storage ID).
+  //    Never assume storage_id == shortId when an entity has been renamed.
   if (hass) {
     try {
       const entry = await hass.callWS<{ unique_id?: string }>({
@@ -224,27 +225,23 @@ export async function findScheduleInList(
       if (entry?.unique_id) {
         const match = list.find((s) => s.id === entry.unique_id);
         if (match) return match;
+        return undefined;
       }
     } catch {
-      // Entity not in registry (e.g. YAML schedule)
+      // Entity not in registry (e.g. YAML schedule or mock environment) -> fall back below
     }
   }
 
-  return undefined;
+  // 2. Fallback when no registry entry was available (direct storage ID match)
+  return list.find((s) => s.id === fullEntityId || s.id === shortId);
 }
+
+const VALID_HVAC_MODES: ReadonlySet<string> = new Set(Object.values(HvacMode));
 
 export function convertToInternalBlocks(
   scheduleItem: HAScheduleItem | undefined
 ): Record<ScheduleDay, InternalBlock[]> {
-  const result: Record<ScheduleDay, InternalBlock[]> = {
-    monday: [],
-    tuesday: [],
-    wednesday: [],
-    thursday: [],
-    friday: [],
-    saturday: [],
-    sunday: []
-  };
+  const result = emptyWeekBlocks<InternalBlock>();
 
   if (!scheduleItem) return result;
 
@@ -254,28 +251,22 @@ export function convertToInternalBlocks(
       const data = b.data || {};
       const hasClimate = isClimatePayload(data);
 
-      const mode = (data.hvac_mode || data.mode || (hasClimate ? 'heat_cool' : 'off')).toLowerCase() as
-        | 'heat_cool'
-        | 'heat'
-        | 'cool'
-        | 'off';
+      const rawMode = String(
+        data.hvac_mode || data.mode || (hasClimate ? HvacMode.HEAT_COOL : HvacMode.OFF)
+      ).toLowerCase();
+      const mode: HvacModeValue = VALID_HVAC_MODES.has(rawMode)
+        ? (rawMode as HvacModeValue)
+        : HvacMode.HEAT_COOL;
 
-      const heat =
-        data.heat_to ??
-        data.target_temp_low ??
-        data.temperature ??
-        68;
-      const cool =
-        data.cool_to ??
-        data.target_temp_high ??
-        74;
+      const heat = data.heat_to ?? data.target_temp_low ?? data.temperature ?? 68;
+      const cool = data.cool_to ?? data.target_temp_high ?? 74;
 
       return {
         id: `${day}_block_${index}_${Date.now()}`,
         day,
         startMinutes: timeStringToMinutes(b.from),
         endMinutes: timeStringToMinutes(b.to),
-        hvac_mode: ['heat_cool', 'heat', 'cool', 'off'].includes(mode) ? mode : 'heat_cool',
+        hvac_mode: mode,
         heat_to: Number(heat),
         cool_to: Number(cool),
         isGeneric: !hasClimate,
@@ -290,15 +281,7 @@ export function convertToInternalBlocks(
 export function convertToHABlocks(
   blocksByDay: Record<ScheduleDay, InternalBlock[]>
 ): Record<ScheduleDay, HAScheduleBlock[]> {
-  const result: Record<ScheduleDay, HAScheduleBlock[]> = {
-    monday: [],
-    tuesday: [],
-    wednesday: [],
-    thursday: [],
-    friday: [],
-    saturday: [],
-    sunday: []
-  };
+  const result = emptyWeekBlocks<HAScheduleBlock>();
 
   for (const day of DAYS_OF_WEEK) {
     // 1. Only keep valid blocks with duration >= 1 minute
@@ -324,21 +307,21 @@ export function convertToHABlocks(
     }
 
     result[day] = sanitized.map((block) => {
-      const dataPayload: Record<string, any> = {
+      const dataPayload: Record<string, unknown> = {
         ...(block.originalData || {}),
         hvac_mode: block.hvac_mode
       };
 
-      if (block.hvac_mode === 'heat_cool') {
+      if (block.hvac_mode === HvacMode.HEAT_COOL) {
         dataPayload.heat_to = block.heat_to;
         dataPayload.cool_to = block.cool_to;
-      } else if (block.hvac_mode === 'heat') {
+      } else if (block.hvac_mode === HvacMode.HEAT) {
         dataPayload.heat_to = block.heat_to;
         delete dataPayload.cool_to;
-      } else if (block.hvac_mode === 'cool') {
+      } else if (block.hvac_mode === HvacMode.COOL) {
         dataPayload.cool_to = block.cool_to;
         delete dataPayload.heat_to;
-      } else if (block.hvac_mode === 'off') {
+      } else if (block.hvac_mode === HvacMode.OFF) {
         delete dataPayload.heat_to;
         delete dataPayload.cool_to;
       }

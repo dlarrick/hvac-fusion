@@ -27,20 +27,44 @@ export const DAY_LABELS: Record<ScheduleDay, { short: string; full: string }> = 
   sunday: { short: 'Sun', full: 'Sunday' }
 };
 
+export const HvacMode = {
+  HEAT_COOL: 'heat_cool',
+  HEAT: 'heat',
+  COOL: 'cool',
+  OFF: 'off'
+} as const;
+
+export type HvacModeValue = (typeof HvacMode)[keyof typeof HvacMode];
+
+export const ComfortBoostFeeling = {
+  TOO_COLD: 'too_cold',
+  TOO_HOT: 'too_hot'
+} as const;
+
+export type ComfortBoostFeelingValue =
+  (typeof ComfortBoostFeeling)[keyof typeof ComfortBoostFeeling];
+
+export const OutdoorTempSource = {
+  PRIMARY: 'primary',
+  FALLBACK: 'fallback',
+  CACHED: 'cached',
+  UNAVAILABLE: 'unavailable'
+} as const;
+
 export interface ScheduleBlockData {
-  hvac_mode?: 'heat_cool' | 'heat' | 'cool' | 'off' | string;
+  hvac_mode?: HvacModeValue | string;
   mode?: string;
   heat_to?: number;
   cool_to?: number;
   target_temp_low?: number;
   target_temp_high?: number;
   temperature?: number;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 export interface HAScheduleBlock {
   from: string; // "HH:MM:SS" or "HH:MM"
-  to: string;   // "HH:MM:SS" or "HH:MM"
+  to: string; // "HH:MM:SS" or "HH:MM"
   data?: ScheduleBlockData;
 }
 
@@ -101,13 +125,11 @@ export const ProducerState = {
   IDLE: 'idle',
   HEATING: 'heating',
   COOLING: 'cooling',
-  ACTIVE: 'active',
   LOCKED_OUT: 'locked_out'
 } as const;
 
 export const ProducerType = {
-  INVERTER_HEAT_PUMP: 'inverter_heat_pump',
-  MODULATING_BOILER: 'modulating_boiler'
+  INVERTER_HEAT_PUMP: 'inverter_heat_pump'
 } as const;
 
 export interface TempSensorContribution {
@@ -160,23 +182,52 @@ export interface InternalBlock {
   id: string;
   day: ScheduleDay;
   startMinutes: number; // 0 to 1440
-  endMinutes: number;   // 0 to 1440
-  hvac_mode: 'heat_cool' | 'heat' | 'cool' | 'off';
+  endMinutes: number; // 0 to 1440
+  hvac_mode: HvacModeValue;
   heat_to: number;
   cool_to: number;
   isGeneric?: boolean;
-  originalData?: Record<string, any>;
+  originalData?: Record<string, unknown>;
+}
+
+export interface HassEntity {
+  entity_id?: string;
+  state: string;
+  attributes: Record<string, unknown>;
+  last_changed?: string;
+  last_updated?: string;
 }
 
 export interface HomeAssistant {
-  states: Record<string, any>;
-  services?: Record<string, any>;
+  states: Record<string, HassEntity>;
+  services?: Record<string, Record<string, unknown>>;
   config: {
     unit_system?: {
       temperature?: string;
     };
-    [key: string]: any;
+    [key: string]: unknown;
   };
-  callWS<T = any>(params: { type: string; [key: string]: any }): Promise<T>;
-  callService(domain: string, service: string, serviceData?: Record<string, any>): Promise<any>;
+  callWS<T = unknown>(params: { type: string; [key: string]: unknown }): Promise<T>;
+  callService(
+    domain: string,
+    service: string,
+    serviceData?: Record<string, unknown>
+  ): Promise<unknown>;
+}
+
+export interface CustomCardEntry {
+  type: string;
+  name: string;
+  description: string;
+  preview?: boolean;
+  getEntitySuggestion?: (
+    hass: HomeAssistant,
+    entityId: string
+  ) => { config: Record<string, unknown> } | null;
+}
+
+declare global {
+  interface Window {
+    customCards?: CustomCardEntry[];
+  }
 }

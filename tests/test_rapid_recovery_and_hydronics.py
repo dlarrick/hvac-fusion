@@ -6,6 +6,11 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components.climate import HVACMode
+from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
+from homeassistant.core import HomeAssistant
+from hvac_crossover import BoilerResetMode, CondensingState, EmitterType, RecoveryMode
+
 from custom_components.hvac_fusion import (
     DOMAIN,
     HvacFusionManager,
@@ -40,10 +45,6 @@ from custom_components.hvac_fusion.const import (
     CONF_ZONE_ID,
 )
 from custom_components.hvac_fusion.sensor import HvacFusionProducerSensor
-from homeassistant.components.climate import HVACMode
-from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
-from homeassistant.core import HomeAssistant
-from hvac_crossover import BoilerResetMode, CondensingState, EmitterType, RecoveryMode
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,20 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components.climate import HVACAction
+from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
+from homeassistant.core import HomeAssistant
+from hvac_crossover import (
+    HvacAction as LibHvacAction,
+)
+from hvac_crossover import (
+    HvacMode as LibHvacMode,
+)
+from hvac_crossover import (
+    SharedBoilerRole,
+    SpaceDirective,
+)
+
 from custom_components.hvac_fusion import HvacFusionManager
 from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
 from custom_components.hvac_fusion.const import (
@@ -22,20 +36,6 @@ from custom_components.hvac_fusion.const import (
     CONF_TARIFFS,
     CONF_TEMP_SENSOR,
     CONF_TYPE,
-)
-from homeassistant.components.climate import HVACAction
-from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
-from homeassistant.core import HomeAssistant
-
-from hvac_crossover import (
-    HvacAction as LibHvacAction,
-)
-from hvac_crossover import (
-    HvacMode as LibHvacMode,
-)
-from hvac_crossover import (
-    SharedBoilerRole,
-    SpaceDirective,
 )
 
 
@@ -403,11 +403,11 @@ def test_heat_pump_capacity_and_derating():
     assert emitter.nominal_btu == 18000.0
 
 
-def test_space_climate_hvac_action_deadband_buffer_fallback():
+def test_space_climate_hvac_action_deadband_buffer_fallback(mock_hass):
     """Verify fallback hvac_action applies 0.5°F maintenance buffer when physical entity cannot report action."""
     from homeassistant.components.climate import HVACMode
 
-    hass = MagicMock()
+    hass = mock_hass
     manager = MagicMock(spec=HvacFusionManager)
     manager.hass = hass
     manager.emitter_entity_map = {"emitter1": "climate.kumo_unit"}
@@ -749,13 +749,14 @@ async def test_heating_only_space_omits_cool_and_heat_cool_modes():
 @pytest.mark.asyncio
 async def test_register_space_preset_and_restart_restore(hass: HomeAssistant) -> None:
     """Verify hvac_fusion.register_space_preset attaches preset and restores pending Butler preset."""
+    from homeassistant.core import State
+
     from custom_components.hvac_fusion import (
         DOMAIN,
         HvacFusionManager,
         async_register_services,
     )
     from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
-    from homeassistant.core import State
 
     conf = {
         CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
@@ -848,8 +849,9 @@ async def test_dynamic_space_preset_survives_config_entry_reload(
     """Verify runtime-registered presets (e.g. Butler) survive an in-place hvac_fusion reload."""
     from unittest.mock import patch
 
-    from custom_components.hvac_fusion import DOMAIN
     from pytest_homeassistant.common import MockConfigEntry
+
+    from custom_components.hvac_fusion import DOMAIN
 
     hass.states.async_set("sensor.outdoor_temp", "35.0")
     hass.states.async_set("sensor.living_room_temp", "68.0")
@@ -933,9 +935,10 @@ async def test_window_sensor_change_triggers_immediate_evaluation(
     """Verify opening/closing a configured window_sensor immediately triggers evaluation."""
     from unittest.mock import patch
 
+    from pytest_homeassistant.common import MockConfigEntry
+
     from custom_components.hvac_fusion import DOMAIN
     from custom_components.hvac_fusion.const import CONF_WINDOW_SENSOR
-    from pytest_homeassistant.common import MockConfigEntry
 
     hass.states.async_set("sensor.outdoor_temp", "35.0")
     hass.states.async_set("sensor.bedroom_temp", "65.0")
@@ -1052,3 +1055,56 @@ async def test_unload_after_started_event_logs_no_unknown_listener_error(
         assert "Unable to remove unknown job listener" not in caplog.text
     finally:
         hass.state = prev_state
+
+
+def test_window_sensor_entities_and_schedule_end_of_day_normalization(mock_hass):
+    """window_sensor_entities tracks spaces_config and schedule_io normalizes 23:59:59."""
+    from datetime import time as dt_time
+
+    from custom_components.hvac_fusion.boiler_tracker import BoilerCallTracker
+    from custom_components.hvac_fusion.schedule_io import _normalize_raw_blocks
+
+    conf = {
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_TARIFFS: {},
+        CONF_PRODUCERS: {},
+        CONF_SPACES: [
+            {
+                CONF_ID: "lr",
+                CONF_NAME: "Living Room",
+                "window_sensor": "binary_sensor.lr_win",
+            },
+            {CONF_ID: "br", CONF_NAME: "Bedroom"},
+        ],
+    }
+    manager = HvacFusionManager(mock_hass, conf)
+    assert manager.window_sensor_entities == ["binary_sensor.lr_win"]
+
+    # Mutating conf[CONF_SPACES] dynamically reflects in window_sensor_entities
+    manager.conf[CONF_SPACES].append(
+        {CONF_ID: "den", CONF_NAME: "Den", "window_sensor": "binary_sensor.den_win"}
+    )
+    assert manager.window_sensor_entities == [
+        "binary_sensor.lr_win",
+        "binary_sensor.den_win",
+    ]
+
+    # schedule_io normalizes 23:59:59 / 23:59:59.999999 to "24:00:00"
+    raw_week = {
+        "monday": [
+            {
+                "from": dt_time(0, 0, 0),
+                "to": dt_time(23, 59, 59, 999999),
+                "data": {"hvac_mode": "heat", "heat_to": 68.0},
+            }
+        ]
+    }
+    normalized = _normalize_raw_blocks(raw_week)
+    assert normalized["monday"][0]["from"] == "00:00:00"
+    assert normalized["monday"][0]["to"] == "24:00:00"
+
+    # BoilerCallTracker tracks elapsed call minutes cleanly
+    from datetime import UTC, datetime
+
+    tracker = BoilerCallTracker(mock_hass)
+    assert tracker.get_call_minutes(datetime.now(UTC)) == {}

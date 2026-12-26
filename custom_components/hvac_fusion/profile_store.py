@@ -1,4 +1,4 @@
-"""Remote profile index, ETag caching, and local resolution for HVAC Fusion."""
+"""Remote profile index, ETag caching, storage I/O, and local resolution for HVAC Fusion."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from urllib.parse import urljoin
 import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from hvac_crossover import FuelType, ProducerType
 
 from .const import (
     CONF_PRODUCERS,
@@ -23,16 +25,88 @@ from .const import (
     DOMAIN,
     ProfileCatalogSource,
 )
-from .profile_validator import validate_producer_profile
+from .profile_validator import SLUG_RE, validate_producer_profile
 
 _LOGGER = logging.getLogger(__name__)
 
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
 _DEFAULT_URL_TEMPLATE = "producers/{id}.json"
 CUSTOM_PROFILE_PREFIX = "custom/"
-_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
-_PROFILE_ID_RE = re.compile(r"^(?:custom/)?[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\Z")
+PROFILE_ID_RE = re.compile(r"^(?:custom/)?[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\Z")
 _PRODUCER_SCHEMA_REL_URL = "../schema/v1/producer.schema.json"
+
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_MANIFEST_PATH = _PACKAGE_DIR / "manifest.json"
+_INTEGRATION_VERSION_STR_CACHE: str | None = None
+
+PRODUCER_CATEGORY_MATCHERS: dict[str, tuple[str, ...]] = {
+    "heat_pump": ("heat_pump",),
+    ProducerType.INVERTER_HEAT_PUMP.value: ("heat_pump",),
+    "boiler": (ProducerType.MODULATING_BOILER.value, "boiler"),
+    ProducerType.MODULATING_BOILER.value: (
+        ProducerType.MODULATING_BOILER.value,
+        "boiler",
+    ),
+    ProducerType.ATMOSPHERIC_BOILER.value: (
+        ProducerType.ATMOSPHERIC_BOILER.value,
+        "boiler",
+    ),
+    ProducerType.STEAM_BOILER.value: (ProducerType.STEAM_BOILER.value, "boiler"),
+    ProducerType.FURNACE.value: (ProducerType.FURNACE.value,),
+}
+
+_DIRECT_PRODUCER_CATEGORIES: frozenset[str] = frozenset(
+    {
+        ProducerType.MODULATING_BOILER.value,
+        ProducerType.ATMOSPHERIC_BOILER.value,
+        ProducerType.STEAM_BOILER.value,
+        ProducerType.FURNACE.value,
+    }
+)
+
+
+def _read_manifest_version_sync() -> str | None:
+    """Synchronously read the integration version string from manifest.json."""
+    try:
+        manifest = json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
+        ver = manifest.get("version")
+        return str(ver) if isinstance(ver, str) and ver.strip() else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+async def async_get_integration_version(hass: HomeAssistant) -> str:
+    """Resolve and cache the installed hvac_fusion version string without blocking the loop."""
+    global _INTEGRATION_VERSION_STR_CACHE
+    if _INTEGRATION_VERSION_STR_CACHE is not None:
+        return _INTEGRATION_VERSION_STR_CACHE
+    parsed = await hass.async_add_executor_job(_read_manifest_version_sync)
+    if parsed is not None:
+        _INTEGRATION_VERSION_STR_CACHE = parsed
+        return parsed
+    return "0.0.0"
+
+
+def get_storage_subdir(hass: HomeAssistant | None, subdir: str) -> Path | None:
+    """Return `.storage/hvac_fusion/<subdir>` safely under live or mocked Home Assistant."""
+    if hass is None:
+        return None
+    config = getattr(hass, "config", None)
+    path_fn = getattr(config, "path", None)
+    if not callable(path_fn):
+        return None
+    try:
+        candidate = path_fn(".storage", DOMAIN, subdir)
+    except Exception:  # noqa: BLE001 - safe under lightweight mocked hass
+        return None
+    if isinstance(candidate, (str, os.PathLike)):
+        return Path(candidate)
+    return None
+
+
+def get_profile_cache_dir(hass: HomeAssistant | None) -> Path | None:
+    """Return the local .storage cache directory for downloaded profiles."""
+    return get_storage_subdir(hass, "profiles")
 
 
 def normalize_profile_id(profile_str: str) -> str:
@@ -53,23 +127,6 @@ def is_bundled_generic_profile(profile_str: str) -> bool:
 def is_custom_profile(profile_str: str) -> bool:
     """Return True if the profile refers to a locally saved custom/ profile."""
     return normalize_profile_id(profile_str).startswith(CUSTOM_PROFILE_PREFIX)
-
-
-def get_profile_cache_dir(hass: HomeAssistant | None) -> Path | None:
-    """Return the local .storage cache directory for downloaded profiles."""
-    if hass is None:
-        return None
-    config = getattr(hass, "config", None)
-    path_fn = getattr(config, "path", None)
-    if not callable(path_fn):
-        return None
-    try:
-        candidate = path_fn(".storage", DOMAIN, "profiles")
-    except Exception:
-        return None
-    if isinstance(candidate, (str, os.PathLike)):
-        return Path(candidate)
-    return None
 
 
 def safe_contained_path(root: Path, *rel_parts: str) -> Path | None:
@@ -136,8 +193,8 @@ def resolve_profile_path(profile_str: str, hass: HomeAssistant | None = None) ->
 
 
 def _load_json_file(path: Path) -> Any:
-    """Synchronously read and parse a JSON file, returning None on missing/invalid."""
-    if not path.exists():
+    """Synchronously read and parse a JSON file, rejecting symlinks."""
+    if path.is_symlink() or not path.is_file():
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -146,16 +203,25 @@ def _load_json_file(path: Path) -> Any:
         return None
 
 
-def _write_json_file(path: Path, data: Any) -> None:
-    """Synchronously write JSON data to disk, creating parent directories."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-
-
 def _write_text_file(path: Path, text: str) -> None:
-    """Synchronously write text to disk, creating parent directories."""
+    """Synchronously write UTF-8 text atomically, rejecting symlinks."""
+    if path.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".tmp_", suffix=".part")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _write_json_file(path: Path, data: Any) -> None:
+    """Synchronously write JSON data atomically, rejecting symlinks."""
+    _write_text_file(path, json.dumps(data, separators=(",", ":")))
 
 
 def _get_clientsession_safe(
@@ -178,11 +244,18 @@ async def _fetch_with_etag(
     url: str,
     etag: str | None,
 ) -> tuple[int, str | None, str | None]:
-    """Fetch URL with optional If-None-Match. Returns (status, text, new_etag)."""
+    """Fetch URL with optional If-None-Match and redirects disabled (anti-SSRF)."""
     headers: dict[str, str] = {}
     if etag:
         headers["If-None-Match"] = etag
-    async with session.get(url, headers=headers, timeout=_HTTP_TIMEOUT) as resp:
+    try:
+        cm = session.get(
+            url, headers=headers, timeout=_HTTP_TIMEOUT, allow_redirects=False
+        )
+    except TypeError:
+        # Fallback only for lightweight test fakes that don't accept allow_redirects
+        cm = session.get(url, headers=headers, timeout=_HTTP_TIMEOUT)
+    async with cm as resp:
         new_etag = resp.headers.get("ETag")
         if resp.status == 304:
             return 304, None, new_etag or etag
@@ -195,18 +268,117 @@ async def _fetch_with_etag(
         return resp.status, None, None
 
 
-def _map_producer_category(raw_type: str) -> str:
+async def async_fetch_cached_json(
+    hass: HomeAssistant,
+    *,
+    url: str,
+    cache_dir: Path | None,
+    cache_filename: str,
+    etag_key: str,
+    validator: Any,
+    log_label: str,
+    warn_on_error: bool = True,
+    session: aiohttp.ClientSession | None = None,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Fetch a JSON document with ETag caching, returning `(parsed_dict, fetched_remote)`."""
+    data_path = (
+        safe_contained_path(cache_dir, cache_filename)
+        if cache_dir is not None
+        else None
+    )
+    etags_path = (
+        safe_contained_path(cache_dir, "etags.json") if cache_dir is not None else None
+    )
+
+    etags: dict[str, Any] = {}
+    if etags_path is not None:
+        loaded_etags = await hass.async_add_executor_job(_load_json_file, etags_path)
+        if isinstance(loaded_etags, dict):
+            etags = loaded_etags
+
+    cached_obj = (
+        await hass.async_add_executor_job(_load_json_file, data_path)
+        if data_path is not None
+        else None
+    )
+    if not (isinstance(cached_obj, dict) and validator(cached_obj)):
+        cached_obj = None
+
+    fetched_remote = False
+    active_session = session if session is not None else _get_clientsession_safe(hass)
+    if active_session is not None:
+        cached_etag = etags.get(etag_key) if cached_obj is not None else None
+        try:
+            status, body, new_etag = await _fetch_with_etag(
+                active_session, url, cached_etag
+            )
+            if status == 200 and body is not None:
+                parsed = json.loads(body)
+                if isinstance(parsed, dict) and validator(parsed):
+                    cached_obj = parsed
+                    fetched_remote = True
+                    if data_path is not None:
+                        await hass.async_add_executor_job(
+                            _write_text_file, data_path, body
+                        )
+                    if etags_path is not None and new_etag:
+                        etags[etag_key] = new_etag
+                        await hass.async_add_executor_job(
+                            _write_json_file, etags_path, etags
+                        )
+            elif status == 304:
+                if etags_path is not None and new_etag and new_etag != cached_etag:
+                    etags[etag_key] = new_etag
+                    await hass.async_add_executor_job(
+                        _write_json_file, etags_path, etags
+                    )
+            else:
+                _LOGGER.warning(
+                    "Unexpected HTTP %s fetching %s %s", status, log_label, url
+                )
+        except Exception as err:  # noqa: BLE001 - network errors must fall back cleanly
+            log_fn = _LOGGER.warning if warn_on_error else _LOGGER.debug
+            log_fn(
+                "Could not refresh %s (%s); using cached copy if available",
+                log_label,
+                err,
+            )
+
+    return cached_obj, fetched_remote
+
+
+def map_producer_category(raw_type: str) -> str:
     """Map raw producer_type string to Config Flow filter category."""
     if "heat_pump" in raw_type:
         return "heat_pump"
-    if raw_type in (
-        "modulating_boiler",
-        "atmospheric_boiler",
-        "steam_boiler",
-        "furnace",
-    ):
+    if raw_type in _DIRECT_PRODUCER_CATEGORIES:
         return raw_type
     return "boiler"
+
+
+_map_producer_category = map_producer_category
+
+
+def format_profile_label(
+    *,
+    make: str,
+    series: str,
+    model: str,
+    fuel: str,
+    fallback: str,
+    is_custom: bool = False,
+) -> str:
+    """Build a human-friendly profile selector label consistently across sources."""
+    parts = [p for p in (make, model or series) if p]
+    label = " ".join(parts) if parts else fallback
+    non_electric_fuel = fuel and fuel not in ("electric", FuelType.ELECTRICITY.value)
+    if non_electric_fuel and is_custom:
+        return f"{label} ({fuel.replace('_', ' ').title()}, Custom)"
+    if non_electric_fuel:
+        return f"{label} ({fuel.replace('_', ' ').title()})"
+    if is_custom:
+        return f"{label} (Custom)"
+    return label
 
 
 def parse_index_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -239,16 +411,17 @@ def parse_index_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
         )
         fuel = str(row[idx["fuel"]]) if "fuel" in idx and idx["fuel"] < len(row) else ""
 
-        parts = [p for p in (make, model or series) if p]
-        label = " ".join(parts) if parts else profile_id
-        if fuel and fuel != "electric":
-            label += f" ({fuel.replace('_', ' ').title()})"
-
         entries.append(
             {
                 "value": f"{profile_id}.json",
-                "label": label,
-                "category": _map_producer_category(raw_type),
+                "label": format_profile_label(
+                    make=make,
+                    series=series,
+                    model=model,
+                    fuel=fuel,
+                    fallback=profile_id,
+                ),
+                "category": map_producer_category(raw_type),
                 "make": make,
                 "series": series,
                 "model": model,
@@ -263,57 +436,18 @@ async def async_fetch_remote_index(
     base_url: str = DEFAULT_PROFILES_BASE_URL,
 ) -> list[dict[str, Any]]:
     """Fetch remote index.json using ETag caching, falling back to cached copy."""
-    cache_dir = get_profile_cache_dir(hass)
-    index_path = cache_dir / "index.json" if cache_dir else None
-    etags_path = cache_dir / "etags.json" if cache_dir else None
-
-    etags: dict[str, Any] = {}
-    if etags_path is not None:
-        loaded_etags = await hass.async_add_executor_job(_load_json_file, etags_path)
-        if isinstance(loaded_etags, dict):
-            etags = loaded_etags
-
-    cached_index = (
-        await hass.async_add_executor_job(_load_json_file, index_path)
-        if index_path is not None
-        else None
+    normalized_base = base_url if base_url.endswith("/") else f"{base_url}/"
+    index_url = urljoin(normalized_base, "index.json")
+    cached_index, _ = await async_fetch_cached_json(
+        hass,
+        url=index_url,
+        cache_dir=get_profile_cache_dir(hass),
+        cache_filename="index.json",
+        etag_key="index.json",
+        validator=lambda obj: "rows" in obj,
+        log_label="remote profile index",
     )
-
-    session = _get_clientsession_safe(hass)
-    if session is not None:
-        normalized_base = base_url if base_url.endswith("/") else f"{base_url}/"
-        index_url = urljoin(normalized_base, "index.json")
-        cached_etag = etags.get("index.json") if cached_index is not None else None
-        try:
-            status, body, new_etag = await _fetch_with_etag(
-                session, index_url, cached_etag
-            )
-            if status == 200 and body is not None:
-                parsed = json.loads(body)
-                if isinstance(parsed, dict) and "rows" in parsed:
-                    cached_index = parsed
-                    if index_path is not None:
-                        await hass.async_add_executor_job(
-                            _write_text_file, index_path, body
-                        )
-                    if etags_path is not None and new_etag:
-                        etags["index.json"] = new_etag
-                        await hass.async_add_executor_job(
-                            _write_json_file, etags_path, etags
-                        )
-            elif status not in (200, 304):
-                _LOGGER.warning(
-                    "Unexpected HTTP %s fetching profile index %s", status, index_url
-                )
-        except Exception as err:  # noqa: BLE001 - network/DNS errors must fall back cleanly
-            _LOGGER.warning(
-                "Could not refresh remote profile index (%s); using cached index if available",
-                err,
-            )
-
-    if isinstance(cached_index, dict):
-        return parse_index_payload(cached_index)
-    return []
+    return parse_index_payload(cached_index) if isinstance(cached_index, dict) else []
 
 
 def _scan_custom_profiles_sync(custom_dir: Path) -> list[dict[str, Any]]:
@@ -329,32 +463,31 @@ def _scan_custom_profiles_sync(custom_dir: Path) -> list[dict[str, Any]]:
             safe_path = safe_contained_path(custom_dir, *rel.parts)
             if safe_path is None:
                 continue
-            data = json.loads(safe_path.read_text(encoding="utf-8"))
+            data = _load_json_file(safe_path)
             if not isinstance(data, dict):
                 continue
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (OSError, ValueError):
             continue
 
         profile_rel = rel.with_suffix("").as_posix()
-        profile_value = f"{CUSTOM_PROFILE_PREFIX}{profile_rel}.json"
         make = str(data.get("make") or "")
         series = str(data.get("series") or "")
         model = str(data.get("model") or "")
         raw_type = str(data.get("producer_type") or "")
         fuel = str(data.get("fuel_type") or "")
 
-        parts = [p for p in (make, model or series) if p]
-        label = " ".join(parts) if parts else profile_rel
-        if fuel and fuel != "electric":
-            label += f" ({fuel.replace('_', ' ').title()}, Custom)"
-        else:
-            label += " (Custom)"
-
         entries.append(
             {
-                "value": profile_value,
-                "label": label,
-                "category": _map_producer_category(raw_type),
+                "value": f"{CUSTOM_PROFILE_PREFIX}{profile_rel}.json",
+                "label": format_profile_label(
+                    make=make,
+                    series=series,
+                    model=model,
+                    fuel=fuel,
+                    fallback=profile_rel,
+                    is_custom=True,
+                ),
+                "category": map_producer_category(raw_type),
                 "make": make,
                 "series": series,
                 "model": model,
@@ -388,8 +521,7 @@ def _save_custom_profile_sync(
     if target_path is None:
         raise ValueError("Resolved custom profile path escapes storage directory.")
     overwrote = target_path.is_file()
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_path.write_text(formatted, encoding="utf-8")
+    _write_text_file(target_path, formatted)
     return target_path, overwrote
 
 
@@ -398,11 +530,14 @@ async def async_save_custom_profile(
     manufacturer_slug: str,
     model_slug: str,
     profile_data: dict[str, Any],
+    *,
+    skip_validation: bool = False,
 ) -> tuple[str, Path, bool]:
     """Validate and save a custom v1 producer profile under .storage/hvac_fusion/profiles/custom/."""
-    errors = validate_producer_profile(profile_data, manufacturer_slug, model_slug)
-    if errors:
-        raise ValueError("; ".join(errors))
+    if not skip_validation:
+        errors = validate_producer_profile(profile_data, manufacturer_slug, model_slug)
+        if errors:
+            raise ValueError("; ".join(errors))
 
     cache_dir = get_profile_cache_dir(hass)
     if cache_dir is None:
@@ -465,7 +600,7 @@ async def async_delete_custom_profile(
         }
     rel = norm[len(CUSTOM_PROFILE_PREFIX) :]
     parts = rel.split("/")
-    if len(parts) != 2 or not all(_SLUG_RE.match(p) for p in parts):
+    if len(parts) != 2 or not all(SLUG_RE.match(p) for p in parts):
         return {
             "error": (
                 f"Invalid custom profile ID {profile_id!r}; expected "
@@ -540,10 +675,7 @@ async def async_ensure_profiles(
     base_url: str = DEFAULT_PROFILES_BASE_URL,
     revalidate: bool = True,
 ) -> bool:
-    """Ensure selected non-generic profiles are cached locally and up to date.
-
-    Returns True if any cached profile file was created or updated on disk.
-    """
+    """Ensure selected non-generic profiles are cached locally and up to date."""
     remote_ids = sorted(
         {
             normalize_profile_id(p)
@@ -572,7 +704,6 @@ async def async_ensure_profiles(
     if isinstance(loaded_etags, dict):
         etags = loaded_etags
 
-    # Determine URL template from cached index if available
     url_template = _DEFAULT_URL_TEMPLATE
     cached_index = await hass.async_add_executor_job(
         _load_json_file, cache_dir / "index.json"
@@ -588,8 +719,10 @@ async def async_ensure_profiles(
     now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     for profile_id in remote_ids:
-        local_path = cache_dir / "producers" / f"{profile_id}.json"
-        file_exists = await hass.async_add_executor_job(local_path.exists)
+        local_path = safe_contained_path(cache_dir / "producers", f"{profile_id}.json")
+        if local_path is None:
+            continue
+        file_exists = await hass.async_add_executor_job(local_path.is_file)
         if file_exists and not revalidate:
             continue
 
@@ -602,7 +735,6 @@ async def async_ensure_profiles(
                 session, profile_url, cached_etag
             )
             if status == 200 and body is not None:
-                # Validate JSON before persisting
                 json.loads(body)
                 await hass.async_add_executor_job(_write_text_file, local_path, body)
                 if new_etag:
@@ -643,7 +775,7 @@ async def async_ensure_profiles(
     return changed
 
 
-def _scan_bundled_generic_profiles_sync() -> list[dict[str, Any]]:
+def scan_bundled_generic_profiles_sync() -> list[dict[str, Any]]:
     """Synchronously scan built-in generic/*.json profiles bundled in hvac_crossover."""
     try:
         import hvac_crossover
@@ -672,13 +804,13 @@ def _scan_bundled_generic_profiles_sync() -> list[dict[str, Any]]:
         model = str(data.get("model") or "")
         raw_type = str(data.get("producer_type") or "")
         fuel = str(data.get("fuel_type") or "")
-        parts = [p for p in (make, model or series) if p]
-        label = " ".join(parts) if parts else path.stem
         entries.append(
             {
                 "value": f"generic/{path.name}",
-                "label": label,
-                "category": _map_producer_category(raw_type),
+                "label": format_profile_label(
+                    make=make, series=series, model=model, fuel=fuel, fallback=path.stem
+                ),
+                "category": map_producer_category(raw_type),
                 "make": make,
                 "series": series,
                 "model": model,
@@ -699,7 +831,7 @@ async def async_get_profile_catalog(
     remote_entries = await async_fetch_remote_index(hass, base_url=base_url)
     custom_entries = await async_list_custom_profiles(hass)
     bundled_entries = await hass.async_add_executor_job(
-        _scan_bundled_generic_profiles_sync
+        scan_bundled_generic_profiles_sync
     )
 
     combined: list[dict[str, Any]] = []
@@ -752,58 +884,21 @@ async def _async_get_producer_schema_document(
     """Fetch (with ETag cache) the v1 producer JSON Schema from hvac-profiles."""
     normalized_base = base_url if base_url.endswith("/") else f"{base_url}/"
     schema_url = urljoin(normalized_base, _PRODUCER_SCHEMA_REL_URL)
-    cache_dir = get_profile_cache_dir(hass)
-    schema_path = cache_dir / "producer.schema.json" if cache_dir else None
-    etags_path = cache_dir / "etags.json" if cache_dir else None
-
-    etags: dict[str, Any] = {}
-    if etags_path is not None:
-        loaded = await hass.async_add_executor_job(_load_json_file, etags_path)
-        if isinstance(loaded, dict):
-            etags = loaded
-
-    cached_schema = (
-        await hass.async_add_executor_job(_load_json_file, schema_path)
-        if schema_path is not None
-        else None
+    cached_schema, fetched_remote = await async_fetch_cached_json(
+        hass,
+        url=schema_url,
+        cache_dir=get_profile_cache_dir(hass),
+        cache_filename="producer.schema.json",
+        etag_key="_producer_schema",
+        validator=lambda obj: isinstance(obj, dict),
+        log_label="producer schema",
     )
-    source = ProfileCatalogSource.CACHED
-
-    session = _get_clientsession_safe(hass)
-    if session is not None:
-        cached_etag = (
-            etags.get("_producer_schema") if cached_schema is not None else None
-        )
-        try:
-            status, body, new_etag = await _fetch_with_etag(
-                session, schema_url, cached_etag
-            )
-            if status == 200 and body is not None:
-                parsed = json.loads(body)
-                if isinstance(parsed, dict):
-                    cached_schema = parsed
-                    source = ProfileCatalogSource.REMOTE
-                    if schema_path is not None:
-                        await hass.async_add_executor_job(
-                            _write_text_file, schema_path, body
-                        )
-                    if etags_path is not None and new_etag:
-                        etags["_producer_schema"] = new_etag
-                        await hass.async_add_executor_job(
-                            _write_json_file, etags_path, etags
-                        )
-            elif status == 304 and cached_schema is not None:
-                source = ProfileCatalogSource.CACHED
-            elif status not in (200, 304):
-                _LOGGER.warning(
-                    "Unexpected HTTP %s fetching producer schema %s", status, schema_url
-                )
-        except Exception as err:  # noqa: BLE001 - network errors fall back to cache
-            _LOGGER.warning(
-                "Could not refresh producer schema (%s); using cache if available", err
-            )
-
     if isinstance(cached_schema, dict):
+        source = (
+            ProfileCatalogSource.REMOTE
+            if fetched_remote
+            else ProfileCatalogSource.CACHED
+        )
         return {
             "profile_id": "schema",
             "source": source.value,
@@ -831,7 +926,7 @@ async def async_get_profile_document(
         return await _async_get_producer_schema_document(hass, base_url=base_url)
 
     norm = normalize_profile_id(raw)
-    if not _PROFILE_ID_RE.match(norm):
+    if not PROFILE_ID_RE.match(norm):
         return {
             "error": (
                 f"Invalid profile_id {profile_id!r}; expected '<make>/<model>[.json]', "
@@ -877,7 +972,6 @@ async def async_get_profile_document(
             "profile": data,
         }
 
-    # Remote profile: ensure downloaded/fresh via ETag cache, then read from contained cache path
     await async_ensure_profiles(hass, [canonical], base_url=base_url, revalidate=True)
     cache_dir = get_profile_cache_dir(hass)
     target = (
@@ -892,7 +986,6 @@ async def async_get_profile_document(
     )
     source = ProfileCatalogSource.REMOTE
     if not isinstance(data, dict):
-        # Fall back to bundled hvac_crossover path if present
         resolved = resolve_profile_path(canonical, hass)
         path = Path(resolved)
         data = (
