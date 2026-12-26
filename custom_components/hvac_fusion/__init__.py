@@ -778,13 +778,11 @@ class HvacFusionManager:
         self._cost_tracker.update(
             topology=self.topology,
             coordinator=self.coordinator,
-            tariffs=self.tariffs,
             plan=plan,
             outdoor_temp=outdoor_temp,
             space_conditions=space_conditions,
             now_utc=now_ref,
             control_enabled=self.control_enabled,
-            boiler_call_minutes=self._get_boiler_call_minutes(now_ref),
             space_disabled_for_heating=space_disabled_for_heating,
             emitter_heating_telemetry=emitter_heating_telemetry,
             physical_temps=physical_temps,

@@ -14,7 +14,6 @@ from typing import Any
 
 from hvac_crossover import (
     DualFuelCoordinator,
-    FuelType,
     FurnaceProducer,
     HvacAction,
     HvacMode,
@@ -24,10 +23,8 @@ from hvac_crossover import (
     ModulatingBoilerProducer,
     RecoveryMode,
     SharedBoilerRole,
-    Space,
     SpaceCondition,
     SystemTopology,
-    TariffSchedule,
 )
 
 from .const import (
@@ -293,35 +290,6 @@ def _empty_cost_estimates(
     }
 
 
-def _apportion_odu_head_loads(
-    emitters: list[Any], load_btu: float, target: dict[str, float]
-) -> None:
-    """Apportion `load_btu` across mini-split heads proportionally to nominal BTU."""
-    if not emitters:
-        return
-    tot_nom = sum(max(1.0, getattr(em, "nominal_btu", 12000.0)) for em in emitters)
-    for em in emitters:
-        head_nom = max(1.0, getattr(em, "nominal_btu", 12000.0))
-        head_load = min(load_btu * (head_nom / tot_nom), head_nom)
-        target[em.producer_id] = target.get(em.producer_id, 0.0) + head_load
-
-
-def _compute_odu_load_fractions_map(
-    odu_loads_btu: dict[str, float],
-    topology: SystemTopology,
-    outdoor_temp: float,
-) -> dict[str, float]:
-    """Convert per-ODU BTU demand totals into rounded [0.0, 1.0] load fractions."""
-    result: dict[str, float] = {}
-    for prod_id, total_load in odu_loads_btu.items():
-        prod = topology.get_producer(prod_id)
-        if isinstance(prod, InverterHeatPumpProducer):
-            odu_cap = prod.max_capacity_at(outdoor_temp)
-            if odu_cap > 0:
-                result[prod_id] = round(min(1.0, total_load / odu_cap), 3)
-    return result
-
-
 def _classify_overhead_reason(space: Any, s_dir: Any, plan: Any, is_rapid: bool) -> str:
     """Classify why a space incurred dispatch comfort overhead."""
     if is_rapid:
@@ -369,13 +337,11 @@ class CostTracker:
         *,
         topology: SystemTopology,
         coordinator: DualFuelCoordinator,
-        tariffs: TariffSchedule,
         plan: Any,
         outdoor_temp: float | None,
         space_conditions: dict[str, SpaceCondition],
         now_utc: datetime,
         control_enabled: bool,
-        boiler_call_minutes: dict[str, float],
         space_disabled_for_heating: set[str],
         emitter_heating_telemetry: dict[str, bool | None],
         physical_temps: dict[str, float] | None = None,
@@ -420,7 +386,6 @@ class CostTracker:
         any_rapid_recovery = False
         overhead_reasons: list[str] = []
 
-        safety_band = coordinator.config.heat_pump_min_temp_safety_band_f
         deadband_buf = getattr(coordinator.config, "deadband_maintenance_buffer_f", 0.5)
         overshoot_margin = (
             float(deadband_buf) + 0.1
@@ -428,54 +393,29 @@ class CostTracker:
             and not isinstance(deadband_buf, bool)
             else COST_NOT_CALLING_OVERSHOOT_F
         )
-        hp_load_fractions = (
-            plan.diagnostics.space_hp_load_fractions
-            if (plan and plan.diagnostics and plan.diagnostics.space_hp_load_fractions)
+
+        # Authoritative per-space $/MMBtu unit rates emitted by hvac-crossover's joint solver
+        diag = plan.diagnostics if plan else None
+        space_costs_map: dict[str, float] = (
+            diag.space_costs_per_mmbtu
+            if (diag and getattr(diag, "space_costs_per_mmbtu", None))
             else {}
         )
-        odu_load_fractions = (
-            plan.diagnostics.odu_load_fractions
-            if (
-                plan
-                and plan.diagnostics
-                and getattr(plan.diagnostics, "odu_load_fractions", None)
-            )
+        space_optimal_map: dict[str, float] = (
+            diag.space_optimal_costs_per_mmbtu
+            if (diag and getattr(diag, "space_optimal_costs_per_mmbtu", None))
             else {}
         )
-
-        # Precompute average room temperature per boiler zone and canonical zone emitters
-        zone_temp_samples: dict[str, list[float]] = {}
-        zone_primary_emitters: dict[tuple[str, str], list[HydronicEmitter]] = {}
-        for space in topology.spaces:
-            cond = space_conditions.get(space.id)
-            phys_sample = (
-                physical_temps.get(space.id, cond.current_temp)
-                if (cond is not None and physical_temps)
-                else (cond.current_temp if cond is not None else None)
-            )
-            for emitter in space.emitters:
-                if isinstance(emitter, HydronicEmitter):
-                    if phys_sample is not None:
-                        zone_temp_samples.setdefault(emitter.zone_id, []).append(
-                            phys_sample
-                        )
-                    if (
-                        emitter.elements
-                        or space.shared_boiler_role != SharedBoilerRole.SECONDARY
-                    ):
-                        zone_primary_emitters.setdefault(
-                            (emitter.producer_id, emitter.zone_id), []
-                        ).append(emitter)
-        room_temps_by_zone: dict[str, float] = {
-            z: sum(vals) / len(vals) for z, vals in zone_temp_samples.items() if vals
-        }
-
-        # Pass 1: compute per-space heating load and collect counterfactual whole-house loads
-        space_loads: list[tuple[Space, SpaceCondition, float, bool, bool]] = []
-        calling_zones_by_boiler: dict[str, set[str]] = {}
-        baseline_load_by_fuel_producer: dict[str, float] = {}
-        baseline_odu_loads_btu: dict[str, float] = {}
-        dispatched_odu_loads_btu: dict[str, float] = {}
+        space_fossil_map: dict[str, float] = (
+            diag.space_fossil_baseline_costs_per_mmbtu
+            if (diag and getattr(diag, "space_fossil_baseline_costs_per_mmbtu", None))
+            else {}
+        )
+        space_hp_map: dict[str, float] = (
+            diag.space_hp_baseline_costs_per_mmbtu
+            if (diag and getattr(diag, "space_hp_baseline_costs_per_mmbtu", None))
+            else {}
+        )
 
         for space in topology.spaces:
             cond = space_conditions.get(space.id)
@@ -508,8 +448,8 @@ class CostTracker:
                 self.last_heating_call_utc.pop(space.id, None)
                 continue
 
-            s_dir_check = plan.space_directives.get(space.id) if plan else None
-            if s_dir_check is not None and s_dir_check.hvac_mode in (
+            s_dir = plan.space_directives.get(space.id) if plan else None
+            if s_dir is not None and s_dir.hvac_mode in (
                 HvacMode.COOL,
                 HvacMode.OFF,
             ):
@@ -537,11 +477,11 @@ class CostTracker:
             #   (or all emitters in dry-run shadow mode) expose live hvac_action telemetry.
             # - Otherwise fall back to plan action == HEATING and current_temp <= heat_to.
             active_ids_check = (
-                set(s_dir_check.active_delivery_unit_ids)
+                set(s_dir.active_delivery_unit_ids)
                 if (
                     control_enabled
-                    and s_dir_check is not None
-                    and s_dir_check.active_delivery_unit_ids
+                    and s_dir is not None
+                    and s_dir.active_delivery_unit_ids
                 )
                 else {em.id for em in space.emitters}
             )
@@ -562,8 +502,8 @@ class CostTracker:
                 active_total_count > 0 and telemetry_active_count == active_total_count
             )
             plan_calling_heat = bool(
-                s_dir_check is not None
-                and s_dir_check.action == HvacAction.HEATING
+                s_dir is not None
+                and s_dir.action == HvacAction.HEATING
                 and cond.current_temp <= cond.comfort.heat_to
             )
             if phys_calling_heat:
@@ -627,260 +567,15 @@ class CostTracker:
                     has_hp_baseline = True
                 continue
 
-            space_loads.append((space, cond, load_btu, space_has_hp, space_has_fuel))
-            fuel_prods_seen: set[str] = set()
-            hp_emitters_in_space: list[Any] = []
-            for emitter in space.emitters:
-                prod = topology.get_producer(emitter.producer_id)
-                if prod is None:
-                    continue
-                if isinstance(prod, InverterHeatPumpProducer):
-                    if prod.is_within_envelope(outdoor_temp, safety_band_f=safety_band):
-                        hp_emitters_in_space.append(emitter)
-                else:
-                    if isinstance(emitter, HydronicEmitter):
-                        calling_zones_by_boiler.setdefault(
-                            emitter.producer_id, set()
-                        ).add(emitter.zone_id)
-                    if emitter.producer_id not in fuel_prods_seen:
-                        fuel_prods_seen.add(emitter.producer_id)
-                        baseline_load_by_fuel_producer[emitter.producer_id] = (
-                            baseline_load_by_fuel_producer.get(emitter.producer_id, 0.0)
-                            + load_btu
-                        )
-            if hp_emitters_in_space:
-                _apportion_odu_head_loads(
-                    hp_emitters_in_space, load_btu, baseline_odu_loads_btu
-                )
-                if s_dir_check is not None and s_dir_check.active_delivery_unit_ids:
-                    active_hp_ems = [
-                        em
-                        for em in hp_emitters_in_space
-                        if em.id in s_dir_check.active_delivery_unit_ids
-                    ]
-                    _apportion_odu_head_loads(
-                        active_hp_ems, load_btu, dispatched_odu_loads_btu
-                    )
-
-        # Whole-house counterfactual & dispatched ODU load fractions on the same space_loads basis
-        baseline_odu_load_fractions = _compute_odu_load_fractions_map(
-            baseline_odu_loads_btu, topology, outdoor_temp
-        )
-        dispatched_odu_load_fractions = _compute_odu_load_fractions_map(
-            dispatched_odu_loads_btu, topology, outdoor_temp
-        )
-        effective_dispatched_odu_lfs = (
-            dispatched_odu_load_fractions
-            if dispatched_odu_load_fractions or plan is not None
-            else odu_load_fractions
-        )
-
-        # Build whole-house counterfactual boiler emitter lists for each modulating boiler
-        baseline_emitters_by_boiler: dict[str, list[HydronicEmitter]] = {}
-        for prod_id, zone_ids in calling_zones_by_boiler.items():
-            ems: list[HydronicEmitter] = []
-            for z_id in sorted(zone_ids):
-                ems.extend(zone_primary_emitters.get((prod_id, z_id), []))
-            if ems:
-                baseline_emitters_by_boiler[prod_id] = ems
-
-        # Pass 2: evaluate chosen, fossil-fuel baseline, and heat-pump baseline costs
-        for space, cond, load_btu, _space_has_hp, _space_has_fuel in space_loads:
-            total_heat_loss_btu += load_btu
-            mmbtu_hr = load_btu / 1_000_000.0
-
-            hp_emitter_ids: list[str] = []
-            fuel_emitter_ids: list[str] = []
-            unit_costs: dict[str, float] = {}
-            active_unit_costs: dict[str, float] = {}
-            emitter_by_id: dict[str, Any] = {}
-            has_hp_emitter = False
-
-            load_fraction = hp_load_fractions.get(space.id)
-
-            for emitter in space.emitters:
-                producer = topology.get_producer(emitter.producer_id)
-                if producer is None:
-                    continue
-                emitter_by_id[emitter.id] = (emitter, producer)
-                if isinstance(producer, InverterHeatPumpProducer):
-                    has_hp_emitter = True
-
-                telemetry: dict[str, Any] | None = None
-                eval_load_btu = load_btu
-                if isinstance(producer, InverterHeatPumpProducer):
-                    if baseline_odu_load_fractions:
-                        telemetry = {"odu_load_fractions": baseline_odu_load_fractions}
-                elif isinstance(producer, ModulatingBoilerProducer):
-                    base_ems = baseline_emitters_by_boiler.get(producer.id)
-                    if not base_ems and isinstance(emitter, HydronicEmitter):
-                        base_ems = zone_primary_emitters.get(
-                            (producer.id, emitter.zone_id)
-                        ) or [emitter]
-                    eval_load_btu = baseline_load_by_fuel_producer.get(
-                        producer.id, load_btu
-                    )
-                    telemetry = {
-                        "active_emitters": base_ems,
-                        "boiler_call_minutes": boiler_call_minutes,
-                        "room_temps_by_zone": room_temps_by_zone,
-                    }
-                else:
-                    eval_load_btu = baseline_load_by_fuel_producer.get(
-                        producer.id, load_btu
-                    )
-
-                try:
-                    cost_mmbtu, _ = coordinator.economics.evaluate_delivery_unit_cost(
-                        delivery_unit=emitter,
-                        outdoor_temp_f=outdoor_temp,
-                        tariffs=tariffs,
-                        topology=topology,
-                        load_btu=eval_load_btu,
-                        telemetry=telemetry,
-                        part_load=True,
-                        safety_band_f=safety_band,
-                        load_fraction=load_fraction,
-                    )
-                except (ZeroDivisionError, ValueError, TypeError):
-                    continue
-                if cost_mmbtu == float("inf") or cost_mmbtu < 0:
-                    continue
-                unit_costs[emitter.id] = cost_mmbtu
-                active_cost = cost_mmbtu
-
-                # For chosen/active dispatch cost, use actual dispatched ODU load fraction
-                # (computed on the same space_loads basis) for heat pumps and actual active
-                # efficiency for fossil producers.
-                if (
-                    isinstance(producer, InverterHeatPumpProducer)
-                    and producer.id in effective_dispatched_odu_lfs
-                    and effective_dispatched_odu_lfs.get(producer.id)
-                    != baseline_odu_load_fractions.get(producer.id)
-                ):
-                    try:
-                        dispatched_cost, _ = (
-                            coordinator.economics.evaluate_delivery_unit_cost(
-                                delivery_unit=emitter,
-                                outdoor_temp_f=outdoor_temp,
-                                tariffs=tariffs,
-                                topology=topology,
-                                load_btu=eval_load_btu,
-                                telemetry={
-                                    "odu_load_fractions": effective_dispatched_odu_lfs
-                                },
-                                part_load=True,
-                                safety_band_f=safety_band,
-                                load_fraction=load_fraction,
-                            )
-                        )
-                        if dispatched_cost != float("inf") and dispatched_cost >= 0.0:
-                            active_cost = dispatched_cost
-                    except (ZeroDivisionError, ValueError, TypeError) as err:
-                        _LOGGER.debug(
-                            "Skipping dispatched ODU cost override for %s: %s",
-                            emitter.id,
-                            err,
-                        )
-                elif not isinstance(producer, InverterHeatPumpProducer) and plan:
-                    p_dir = plan.producer_directives.get(producer.id)
-                    if (
-                        p_dir
-                        and p_dir.is_active
-                        and p_dir.estimated_efficiency is not None
-                        and p_dir.estimated_efficiency > 0
-                    ):
-                        if hasattr(producer, "cost_per_mmbtu_at_efficiency"):
-                            active_cost = producer.cost_per_mmbtu_at_efficiency(
-                                tariffs, p_dir.estimated_efficiency
-                            )
-                        else:
-                            f_type = getattr(
-                                producer, "fuel_type", FuelType.NATURAL_GAS
-                            )
-                            active_cost = (
-                                tariffs.fuel_cost_per_mmbtu_input(f_type)
-                                / p_dir.estimated_efficiency
-                            )
-                active_unit_costs[emitter.id] = active_cost
-
-                if isinstance(producer, InverterHeatPumpProducer):
-                    hp_emitter_ids.append(emitter.id)
-                else:
-                    fuel_emitter_ids.append(emitter.id)
-
-            def _blend_emitter_costs(
-                e_ids: list[str], cost_map: dict[str, float]
-            ) -> float:
-                if len(e_ids) == 1:
-                    return cost_map[e_ids[0]]
-                weighted_sum = 0.0
-                weight_total = 0.0
-                for e_id in e_ids:
-                    em_obj, prod_obj = emitter_by_id[e_id]
-                    cap_w = estimate_emitter_capacity_btu(
-                        emitter=em_obj,
-                        producer=prod_obj,
-                        outdoor_temp=outdoor_temp,
-                        room_temp=cond.current_temp,
-                        load_btu=load_btu,
-                        plan=plan,
-                        call_minutes=boiler_call_minutes.get(prod_obj.id, 0.0),
-                    )
-                    weighted_sum += cost_map[e_id] * cap_w
-                    weight_total += cap_w
-                if weight_total > 0:
-                    return weighted_sum / weight_total
-                return sum(cost_map[e_id] for e_id in e_ids) / len(e_ids)
-
-            # Blend viable emitters by source group (all viable HP heads together, all
-            # viable fuel emitters together) to match DualFuelCoordinator's source-type
-            # dispatch and avoid phantom overhead on multi-ODU spaces.
-            hp_baseline_mmbtu: float | None = (
-                _blend_emitter_costs(hp_emitter_ids, unit_costs)
-                if hp_emitter_ids
-                else None
-            )
-            # When a space has an HP emitter that is locked out by low ambient,
-            # the pure-HP baseline falls back to COP=1.0 electric resistance heat.
-            if has_hp_emitter and hp_baseline_mmbtu is None:
-                elec_rate = tariffs.marginal_electric_cost(0.0)
-                if elec_rate > 0:
-                    hp_baseline_mmbtu = elec_rate / 0.0034121416
-
-            fuel_baseline_mmbtu: float | None = (
-                _blend_emitter_costs(fuel_emitter_ids, unit_costs)
-                if fuel_emitter_ids
-                else None
-            )
-
-            if not unit_costs:
+            chosen_mmbtu = space_costs_map.get(space.id)
+            if chosen_mmbtu is None:
                 continue
 
-            active_group_costs: list[float] = []
-            if hp_emitter_ids:
-                active_group_costs.append(
-                    _blend_emitter_costs(hp_emitter_ids, active_unit_costs)
-                )
-            if fuel_emitter_ids:
-                active_group_costs.append(
-                    _blend_emitter_costs(fuel_emitter_ids, active_unit_costs)
-                )
-
-            s_dir = plan.space_directives.get(space.id) if plan else None
-            active_e_ids = [
-                e_id
-                for e_id in (s_dir.active_delivery_unit_ids if s_dir else [])
-                if e_id in active_unit_costs
-            ]
-
-            if active_e_ids:
-                chosen_mmbtu = _blend_emitter_costs(active_e_ids, active_unit_costs)
-            else:
-                chosen_mmbtu = min(active_group_costs)
+            total_heat_loss_btu += load_btu
+            mmbtu_hr = load_btu / 1_000_000.0
+            optimal_mmbtu = space_optimal_map.get(space.id, chosen_mmbtu)
 
             chosen_hr = mmbtu_hr * chosen_mmbtu
-            optimal_mmbtu = min(active_group_costs)
             optimal_hr = min(chosen_hr, mmbtu_hr * optimal_mmbtu)
             overhead_hr = max(0.0, chosen_hr - optimal_hr)
 
@@ -902,11 +597,13 @@ class CostTracker:
             elif is_rapid:
                 overhead_reasons.append(f"Rapid recovery ({space.name})")
 
+            fuel_baseline_mmbtu = space_fossil_map.get(space.id)
             if fuel_baseline_mmbtu is not None:
                 total_boiler_hr += mmbtu_hr * fuel_baseline_mmbtu
                 total_chosen_with_boiler += chosen_hr
                 has_boiler_baseline = True
 
+            hp_baseline_mmbtu = space_hp_map.get(space.id)
             if hp_baseline_mmbtu is not None:
                 total_hp_hr += mmbtu_hr * hp_baseline_mmbtu
                 total_chosen_with_hp += chosen_hr

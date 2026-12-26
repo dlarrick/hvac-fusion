@@ -1720,3 +1720,124 @@ async def test_multi_odu_space_source_group_blending_no_phantom_overhead(
     assert "Rapid recovery (First Floor)" in (
         mgr.cost_estimates["dispatch_overhead_reason"] or ""
     )
+
+
+@pytest.mark.asyncio
+async def test_multizone_boiler_plus_loft_no_phantom_dispatch_constraint(
+    hass: HomeAssistant,
+) -> None:
+    """Verify First Floor + Loft at 32°F reports OPTIMIZED and $0.00/hr overhead with
+    no phantom 'Dispatch constraint (Loft)' from CostTracker/coordinator divergence."""
+    from custom_components.hvac_fusion.const import (
+        CONF_ENVELOPE_SCORE,
+        CONF_FLOOR_AREA,
+        CONF_HYDRONIC_ELEMENTS,
+        CONF_ZONE_ID,
+        DispatchEfficiencyStatus,
+    )
+
+    hass.services.async_register("climate", "set_hvac_mode", lambda call: None)
+    hass.services.async_register("climate", "set_temperature", lambda call: None)
+    hass.states.async_set("sensor.outdoor_temp", "32.0")
+    hass.states.async_set("sensor.f1_temp", "68.1")
+    hass.states.async_set("sensor.loft_temp", "64.97")
+
+    conf = {
+        CONF_NAME: "Loft Dispatch Constraint Regression",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+        CONF_CONTROL_ENABLED: True,
+        CONF_TARIFFS: {
+            CONF_ELECTRIC_COST_PER_KWH: 0.26,
+            CONF_GAS_COST_PER_THERM: 1.88,
+        },
+        CONF_PRODUCERS: {
+            "boiler": {
+                CONF_TYPE: "modulating_boiler",
+                CONF_PROFILE: "generic/modulating_condensing_boiler.json",
+                CONF_NOMINAL_BTU: 150000.0,
+            },
+            "odu1": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 28600.0,
+            },
+            "odu2": {
+                CONF_TYPE: "inverter_heat_pump",
+                CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                CONF_NOMINAL_BTU: 22000.0,
+            },
+        },
+        CONF_SPACES: [
+            {
+                CONF_ID: "first_floor",
+                CONF_NAME: "First Floor",
+                CONF_TEMP_SENSOR: "sensor.f1_temp",
+                CONF_FLOOR_AREA: 800.0,
+                CONF_ENVELOPE_SCORE: 6.25,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler",
+                        CONF_ZONE_ID: "z1",
+                        CONF_HYDRONIC_ELEMENTS: [
+                            {"emitter_type": "fin_tube_baseboard", "length_ft": 31.0},
+                            {
+                                "emitter_type": "kickspace",
+                                "rated_btu_at_180f": 12045.0,
+                                "fan_speed_factor": 0.85,
+                                "aquastat_cutin_f": 110.0,
+                            },
+                        ],
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 15000.0,
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu2",
+                        CONF_NOMINAL_BTU: 12000.0,
+                    },
+                ],
+            },
+            {
+                CONF_ID: "loft",
+                CONF_NAME: "Loft",
+                CONF_TEMP_SENSOR: "sensor.loft_temp",
+                CONF_FLOOR_AREA: 600.0,
+                CONF_ENVELOPE_SCORE: 6.25,
+                CONF_EMITTERS: [
+                    {
+                        CONF_TYPE: "hydronic",
+                        CONF_PRODUCER: "boiler",
+                        CONF_ZONE_ID: "z3",
+                        CONF_HYDRONIC_ELEMENTS: [
+                            {"emitter_type": "fin_tube_baseboard", "length_ft": 46.0},
+                        ],
+                    },
+                    {
+                        CONF_TYPE: "mini_split",
+                        CONF_PRODUCER: "odu1",
+                        CONF_NOMINAL_BTU: 12000.0,
+                    },
+                ],
+            },
+        ],
+    }
+
+    mgr = HvacFusionManager(hass, conf, entry_id="test_loft_no_phantom")
+    await mgr.async_init()
+    await mgr.async_evaluate()
+
+    assert mgr.cost_estimates["chosen_cost_per_hr"] > 0.0
+    assert (
+        mgr.cost_estimates["dispatch_status"]
+        == DispatchEfficiencyStatus.OPTIMIZED.value
+    )
+    assert mgr.cost_estimates["comfort_overhead_cost_per_hr"] == 0.0
+    assert mgr.cost_estimates["dispatch_overhead_reason"] is None
+    assert (
+        mgr.cost_estimates["chosen_cost_per_hr"]
+        == mgr.cost_estimates["optimal_cost_per_hr"]
+    )
