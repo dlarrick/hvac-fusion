@@ -57,6 +57,8 @@ from .const import (
     OccupancySensorKind,
     OutdoorTempSource,
     TempSensorKind,
+    as_utc,
+    parse_finite_float,
 )
 from .sensor_synthesis import (
     OccupancySensorReading,
@@ -69,6 +71,11 @@ from .topology_builder import safe_float
 _LOGGER = logging.getLogger(__name__)
 _UNSET: Any = object()
 _STARTUP_OCCUPANCY_AMBIGUITY_WINDOW = timedelta(seconds=60)
+_UNAVAILABLE_STATES = frozenset({STATE_UNAVAILABLE, STATE_UNKNOWN, "none", ""})
+
+
+def _is_unavailable_state(raw_state: Any) -> bool:
+    return raw_state is None or str(raw_state).strip().lower() in _UNAVAILABLE_STATES
 
 
 class SpaceAndOutdoorSensorRuntime:
@@ -99,7 +106,7 @@ class SpaceAndOutdoorSensorRuntime:
 
         self.space_temp_syntheses: dict[str, SpaceTempSynthesis] = {}
         self.emitter_on_state: dict[str, tuple[bool, datetime]] = {}
-        self.init_utc: datetime = dt_util.as_utc(dt_util.utcnow())
+        self.init_utc: datetime = as_utc(dt_util.utcnow())
         self.occ_seen_active: set[str] = set()
 
     def is_own_entity(self, entity_id: str) -> bool:
@@ -196,29 +203,14 @@ class SpaceAndOutdoorSensorRuntime:
         if state is None:
             return None
         raw_state = getattr(state, "state", None)
-        if raw_state is None or str(raw_state).strip().lower() in (
-            STATE_UNAVAILABLE,
-            STATE_UNKNOWN,
-            "none",
-            "",
-        ):
+        if _is_unavailable_state(raw_state):
             return None
         attrs = getattr(state, "attributes", None) or {}
-        if (
-            ATTR_CURRENT_TEMPERATURE in attrs
-            and attrs[ATTR_CURRENT_TEMPERATURE] is not None
-        ):
-            try:
-                val = float(attrs[ATTR_CURRENT_TEMPERATURE])
-                if math.isfinite(val):
-                    return val
-            except (ValueError, TypeError):
-                pass
-        try:
-            val = float(raw_state)
-            return val if math.isfinite(val) else None
-        except (ValueError, TypeError):
-            return None
+        if ATTR_CURRENT_TEMPERATURE in attrs:
+            attr_val = parse_finite_float(attrs.get(ATTR_CURRENT_TEMPERATURE))
+            if attr_val is not None:
+                return attr_val
+        return parse_finite_float(raw_state)
 
     def resolve_paired_emitter_climate(
         self,
@@ -269,19 +261,13 @@ class SpaceAndOutdoorSensorRuntime:
         if state is None:
             return None, None
         raw_state = str(getattr(state, "state", "") or "").strip().lower()
-        if raw_state in (STATE_UNAVAILABLE, STATE_UNKNOWN, "none", ""):
+        if raw_state in _UNAVAILABLE_STATES:
             return None, None
         is_on = raw_state != HVACMode.OFF
 
         raw_lc = getattr(state, "last_changed", None)
         lc_utc: datetime | None = (
-            (
-                dt_util.as_utc(raw_lc)
-                if raw_lc.tzinfo is not None
-                else raw_lc.replace(tzinfo=UTC)
-            )
-            if isinstance(raw_lc, datetime)
-            else None
+            as_utc(raw_lc) if isinstance(raw_lc, datetime) else None
         )
 
         prev = self.emitter_on_state.get(entity_id)
@@ -628,8 +614,7 @@ class SpaceAndOutdoorSensorRuntime:
         age_sec = max(
             0.0,
             (
-                dt_util.as_utc(dt_util.utcnow())
-                - dt_util.as_utc(self.last_outdoor_temp_utc)
+                as_utc(dt_util.utcnow()) - as_utc(self.last_outdoor_temp_utc)
             ).total_seconds(),
         )
         return round(age_sec / 60.0, 1)
@@ -693,37 +678,20 @@ class SpaceAndOutdoorSensorRuntime:
         if state is None:
             return None
         raw_state = getattr(state, "state", None)
-        if raw_state is None or str(raw_state).strip().lower() in (
-            STATE_UNAVAILABLE,
-            STATE_UNKNOWN,
-            "none",
-            "",
-        ):
+        if _is_unavailable_state(raw_state):
             return None
 
         last_reported = getattr(state, "last_reported", None)
-        if isinstance(last_reported, datetime):
-            rep_utc = (
-                dt_util.as_utc(last_reported)
-                if last_reported.tzinfo is not None
-                else last_reported.replace(tzinfo=UTC)
-            )
-            if (now_utc - rep_utc) > OUTDOOR_TEMP_STALE_AFTER:
-                return None
+        if (
+            isinstance(last_reported, datetime)
+            and (now_utc - as_utc(last_reported)) > OUTDOOR_TEMP_STALE_AFTER
+        ):
+            return None
 
         attrs = getattr(state, "attributes", None) or {}
         if ATTR_TEMPERATURE in attrs and attrs[ATTR_TEMPERATURE] is not None:
-            try:
-                val = float(attrs[ATTR_TEMPERATURE])
-                if math.isfinite(val):
-                    return val
-            except (ValueError, TypeError):
-                return None
-        try:
-            val = float(raw_state)
-            return val if math.isfinite(val) else None
-        except (ValueError, TypeError):
-            return None
+            return parse_finite_float(attrs[ATTR_TEMPERATURE])
+        return parse_finite_float(raw_state)
 
     def resolve_outdoor_temp(
         self,
@@ -732,11 +700,7 @@ class SpaceAndOutdoorSensorRuntime:
         update_state: bool = False,
     ) -> tuple[float | None, OutdoorTempSource, str | None]:
         """Resolve outdoor temperature via primary -> fallbacks -> reading cache -> unavailable."""
-        now_ref = (
-            dt_util.as_utc(now_utc)
-            if now_utc is not None
-            else dt_util.as_utc(dt_util.utcnow())
-        )
+        now_ref = as_utc(now_utc) if now_utc is not None else as_utc(dt_util.utcnow())
         entities = self.outdoor_temperature_entities
 
         for idx, entity_id in enumerate(entities):

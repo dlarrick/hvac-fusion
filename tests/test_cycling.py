@@ -3,6 +3,18 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
+from homeassistant.core import HomeAssistant
+from hvac_crossover import (
+    HvacAction as LibHvacAction,
+)
+from hvac_crossover import (
+    HvacMode as LibHvacMode,
+)
+from hvac_crossover import (
+    SpaceDirective,
+)
+
 from custom_components.hvac_fusion import HvacFusionManager
 from custom_components.hvac_fusion.const import (
     CONF_CYCLING_BAND,
@@ -18,18 +30,6 @@ from custom_components.hvac_fusion.const import (
     CONF_TEMP_SENSOR,
     CONF_TYPE,
     CONF_ZONE_ID,
-)
-from homeassistant.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME
-from homeassistant.core import HomeAssistant
-
-from hvac_crossover import (
-    HvacAction as LibHvacAction,
-)
-from hvac_crossover import (
-    HvacMode as LibHvacMode,
-)
-from hvac_crossover import (
-    SpaceDirective,
 )
 
 
@@ -1325,13 +1325,13 @@ def test_parse_finite_float_rejects_mock_and_manager_clamps_max_boost(
         CONF_MAX_COMFORT_BOOST_F,
         DEFAULT_MAX_COMFORT_BOOST_F,
         MAX_COMFORT_BOOST_LIMIT_F,
+        parse_finite_float,
     )
-    from custom_components.hvac_fusion.dispatcher import _parse_finite_float
 
-    assert _parse_finite_float(MagicMock()) is None
-    assert _parse_finite_float(True) is None
-    assert _parse_finite_float("inf") is None
-    assert _parse_finite_float("72.5") == 72.5
+    assert parse_finite_float(MagicMock()) is None
+    assert parse_finite_float(True) is None
+    assert parse_finite_float("inf") is None
+    assert parse_finite_float("72.5") == 72.5
 
     m_high = HvacFusionManager(
         mock_hass, {**basic_config, CONF_MAX_COMFORT_BOOST_F: 50.0}
@@ -1347,3 +1347,28 @@ def test_parse_finite_float_rejects_mock_and_manager_clamps_max_boost(
         mock_hass, {**basic_config, CONF_MAX_COMFORT_BOOST_F: "inf"}
     )
     assert m_inf.max_comfort_boost_f == DEFAULT_MAX_COMFORT_BOOST_F
+
+
+def test_compensated_target_result_to_dict_serializes_enum_and_rounds():
+    """CompensatedTargetResult.to_dict serializes fields via serialize_dataclass cleanly."""
+    from custom_components.hvac_fusion.const import SensorCompensationFallbackReason
+    from custom_components.hvac_fusion.dispatcher import CompensatedTargetResult
+
+    res = CompensatedTargetResult(
+        base_target_f=68.126,
+        commanded_temp=69.504,
+        compensation_f=1.378,
+        emitter_temp_f=70.111,
+        space_comfort_temp_f=68.733,
+        fallback_reason=SensorCompensationFallbackReason.DEGRADED_SYNTHESIS,
+    )
+    out = res.to_dict("climate.lr_ms")
+    assert out == {
+        "entity_id": "climate.lr_ms",
+        "base_target_f": 68.13,
+        "commanded_temp_f": 69.5,
+        "compensation_f": 1.38,
+        "emitter_temp_f": 70.11,
+        "space_comfort_temp_f": 68.73,
+        "fallback_reason": "degraded_synthesis",
+    }

@@ -152,13 +152,6 @@
           "cancel": "Discard input and return to the producers menu without creating a new producer."
         }
       },
-      "producer_manage": {
-        "title": "Manage Producer: {producer_name}",
-        "description": "Choose an action for this producer.",
-        "data": {
-          "action": "Action"
-        }
-      },
       "producer_edit": {
         "title": "Edit Producer: {producer_name}",
         "description": "Update equipment specifications. Note: Energy and fuel tariffs ($/kWh, $/therm, $/gal) are configured separately under Policies & Tariffs.",
@@ -199,13 +192,6 @@
         "data_description": {
           "fuel_type": "Fuel tariffs ($/therm or $/gal) are configured separately under Policies & Tariffs.",
           "cancel": "Discard unsaved changes and return to the producers menu."
-        }
-      },
-      "producer_delete": {
-        "title": "Delete Producer: {producer_name}",
-        "description": "Are you sure you want to remove this producer?",
-        "data": {
-          "confirm": "Confirm Deletion"
         }
       },
       "spaces_menu": {
@@ -320,13 +306,6 @@
           "preset_action": "Action or Preset to Manage"
         }
       },
-      "preset_manage": {
-        "title": "Manage Preset: {preset_name}",
-        "description": "Choose an action for this preset.",
-        "data": {
-          "action": "Action"
-        }
-      },
       "preset_add": {
         "title": "Add Schedule Preset to {space_name}",
         "description": "Select a schedule entity. The preset name will automatically match the schedule, or you can provide a custom name.",
@@ -351,13 +330,6 @@
         },
         "data_description": {
           "cancel": "Discard unsaved changes and return to the schedule presets menu."
-        }
-      },
-      "preset_delete": {
-        "title": "Delete Preset: {preset_name}",
-        "description": "Are you sure you want to remove this schedule preset?",
-        "data": {
-          "confirm": "Confirm Deletion"
         }
       },
       "emitters_menu": {
@@ -385,13 +357,6 @@
         },
         "data_description": {
           "cancel": "Discard input and return to the emitters menu without adding an emitter."
-        }
-      },
-      "emitter_manage": {
-        "title": "Manage Emitter",
-        "description": "Choose an action for this emitter.",
-        "data": {
-          "action": "Action"
         }
       },
       "emitter_edit": {
@@ -426,13 +391,6 @@
         },
         "data_description": {
           "cancel": "Discard unsaved changes and return to the emitters menu."
-        }
-      },
-      "emitter_delete": {
-        "title": "Delete Emitter",
-        "description": "Are you sure you want to remove this emitter?",
-        "data": {
-          "confirm": "Confirm Deletion"
         }
       }
     },

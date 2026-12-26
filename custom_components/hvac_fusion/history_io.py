@@ -22,6 +22,7 @@ from .const import (
     CONF_TEMP_SENSORS,
     CONF_WINDOW_SENSOR,
     HistoryEntityRole,
+    as_utc,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -170,11 +171,7 @@ def _compact_state_row(entity_id: str, state_obj: Any) -> dict[str, Any]:
         )
 
     if isinstance(raw_ts, datetime):
-        ts_str = (
-            raw_ts.astimezone(UTC).isoformat()
-            if raw_ts.tzinfo is not None
-            else raw_ts.replace(tzinfo=UTC).isoformat()
-        )
+        ts_str = as_utc(raw_ts).isoformat()
     else:
         ts_str = str(raw_ts) if raw_ts is not None else ""
 

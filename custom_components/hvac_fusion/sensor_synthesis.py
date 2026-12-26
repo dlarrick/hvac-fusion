@@ -56,6 +56,7 @@ from .const import (
     SYNTHESIS_DEGRADED_UNCERTAINTY_F,
     OccupancySensorKind,
     TempSensorKind,
+    as_utc,
 )
 
 # Base symmetric sensor accuracy (sigma in °F) when fresh and actively reading room air
@@ -278,11 +279,7 @@ class SpaceTempSynthesis:
         return result
 
 
-def _as_utc(dt: datetime) -> datetime:
-    """Normalize a datetime to UTC (assuming UTC if naive)."""
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
+_as_utc = as_utc
 
 
 def _clamp(val: float, low: float, high: float) -> float:

@@ -1,11 +1,14 @@
 import { LitElement, html, css, PropertyValues } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import {
+  ComfortBoostFeeling,
+  ComfortBoostFeelingValue,
   DAYS_OF_WEEK,
   DAY_LABELS,
   DEFAULT_STATUS_DIAGNOSTICS,
   HAScheduleItem,
   HomeAssistant,
+  HvacMode,
   InternalBlock,
   RoomSensorContribution,
   ScheduleDay,
@@ -19,13 +22,18 @@ import {
   isForeignSchedule,
   subscribeScheduleUpdates
 } from './services/ha-schedule';
-import { formatTimeDisplay } from './utils/time';
+import {
+  emptyWeekBlocks,
+  formatBlockTooltip,
+  getTodayIndex
+} from './utils/schedule-geometry';
 import {
   getCoolColor,
   getCoolTextColor,
   getHeatColor,
   getHeatTextColor
 } from './utils/colors';
+import { diagnosticsStyles } from './styles/shared-card-styles';
 import './components/status-editor';
 
 export class HvacFusionStatusCard extends LitElement {
@@ -42,20 +50,13 @@ export class HvacFusionStatusCard extends LitElement {
   private _lastLoadedScheduleHash = '';
   private _lastScheduleStateUpdated = '';
 
-  @state() private blocksByDay: Record<ScheduleDay, InternalBlock[]> = {
-    monday: [],
-    tuesday: [],
-    wednesday: [],
-    thursday: [],
-    friday: [],
-    saturday: [],
-    sunday: []
-  };
+  @state() private blocksByDay: Record<ScheduleDay, InternalBlock[]> =
+    emptyWeekBlocks<InternalBlock>();
 
-  @state() private selectedDayIndex = (new Date().getDay() + 6) % 7; // Monday = 0
+  @state() private selectedDayIndex = getTodayIndex(); // Monday = 0
   @state() private diagnosticsExpanded = false;
 
-  private _lastTodayIndex = (new Date().getDay() + 6) % 7;
+  private _lastTodayIndex = getTodayIndex();
   private _timer?: ReturnType<typeof setInterval>;
   private _unsubscribeSync?: () => void;
   private _trackResizeObserver?: ResizeObserver;
@@ -68,7 +69,7 @@ export class HvacFusionStatusCard extends LitElement {
   };
 
   private _checkDayRollover() {
-    const currentTodayIndex = (new Date().getDay() + 6) % 7;
+    const currentTodayIndex = getTodayIndex();
     if (currentTodayIndex !== this._lastTodayIndex) {
       this._lastTodayIndex = currentTodayIndex;
       this.selectedDayIndex = currentTodayIndex;
@@ -79,7 +80,7 @@ export class HvacFusionStatusCard extends LitElement {
     return document.createElement('hvac-fusion-status-editor');
   }
 
-  public static getStubConfig(): Record<string, any> {
+  public static getStubConfig(): Record<string, unknown> {
     return {
       type: 'custom:hvac-fusion-status-card',
       title: '',
@@ -88,8 +89,16 @@ export class HvacFusionStatusCard extends LitElement {
       show_boost: true,
       show_diagnostics: true,
       diagnostics_expanded_by_default: false,
-      diagnostic_attributes: [...DEFAULT_STATUS_DIAGNOSTICS],
+      diagnostic_attributes: [...DEFAULT_STATUS_DIAGNOSTICS]
     };
+  }
+
+  public getCardSize(): number {
+    let size = 1;
+    if (this.config?.show_schedule !== false) size += 2;
+    if (this.config?.show_boost !== false) size += 1;
+    if (this.config?.show_diagnostics !== false && this.diagnosticsExpanded) size += 2;
+    return size;
   }
 
   connectedCallback() {
@@ -189,15 +198,19 @@ export class HvacFusionStatusCard extends LitElement {
     const stateObj = this.hass.states[this.config.entity];
     if (!stateObj) return;
 
-    const preset = stateObj.attributes.preset_mode || 'manual';
+    const preset = String(stateObj.attributes.preset_mode || 'manual');
     this.currentPresetMode = preset;
     this.isManual = preset === 'manual';
 
-    const activeSchedule = stateObj.attributes.active_schedule;
+    const activeSchedule =
+      typeof stateObj.attributes.active_schedule === 'string'
+        ? stateObj.attributes.active_schedule
+        : '';
     let targetScheduleId = activeSchedule;
 
-    if (!targetScheduleId && stateObj.attributes.presets) {
-      targetScheduleId = stateObj.attributes.presets[preset];
+    const presetsMap = stateObj.attributes.presets as Record<string, string> | undefined;
+    if (!targetScheduleId && presetsMap) {
+      targetScheduleId = presetsMap[preset] || '';
     }
 
     if (targetScheduleId && targetScheduleId !== this.activeScheduleId) {
@@ -219,7 +232,7 @@ export class HvacFusionStatusCard extends LitElement {
     if (!this.hass) return;
     try {
       this.schedules = await fetchScheduleList(this.hass);
-      this.loadActiveSchedule(forceRefresh);
+      await this.loadActiveSchedule(forceRefresh);
     } catch (e) {
       console.error('[HvacFusionStatusCard] Failed to fetch schedules:', e);
     }
@@ -228,17 +241,27 @@ export class HvacFusionStatusCard extends LitElement {
   private async loadActiveSchedule(force = false) {
     if (!this.activeScheduleId || !this.hass) {
       this.scheduleNotFound = true;
+      this.isYamlSchedule = false;
+      this.isForeign = false;
       return;
     }
 
     const schedule = await findScheduleInList(this.schedules, this.activeScheduleId, this.hass);
     if (!schedule) {
-      this.scheduleNotFound = true;
+      const fullEntityId = this.activeScheduleId.startsWith('schedule.')
+        ? this.activeScheduleId
+        : `schedule.${this.activeScheduleId}`;
+      const stateExists = Boolean(this.hass.states[fullEntityId]);
+      this.isYamlSchedule = stateExists;
+      this.scheduleNotFound = !stateExists;
+      this.isForeign = false;
+      this.blocksByDay = emptyWeekBlocks<InternalBlock>();
+      this._lastLoadedScheduleHash = '';
       return;
     }
 
     this.scheduleNotFound = false;
-    this.isYamlSchedule = schedule.id.startsWith('yaml_');
+    this.isYamlSchedule = false;
     this.isForeign = isForeignSchedule(schedule);
 
     const scheduleHash = JSON.stringify(schedule);
@@ -254,7 +277,7 @@ export class HvacFusionStatusCard extends LitElement {
     this.selectedDayIndex = (this.selectedDayIndex + offset + 7) % 7;
   }
 
-  private async triggerComfortBoost(feeling: 'too_cold' | 'too_hot') {
+  private async triggerComfortBoost(feeling: ComfortBoostFeelingValue) {
     if (!this.hass || !this.config?.entity || !this.hass.services?.hvac_fusion?.comfort_boost) {
       return;
     }
@@ -288,7 +311,9 @@ export class HvacFusionStatusCard extends LitElement {
     }
   }
 
-  static styles = css`
+  static styles = [
+    diagnosticsStyles,
+    css`
     :host {
       display: block;
       font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif);
@@ -647,76 +672,6 @@ export class HvacFusionStatusCard extends LitElement {
       opacity: 1;
     }
 
-    /* Section 3: Expandable Diagnostics */
-    .diagnostics-section {
-      border-top: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
-      padding-top: 8px;
-    }
-
-    .diagnostics-toggle-btn {
-      width: 100%;
-      background: none;
-      border: none;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 4px 2px;
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--secondary-text-color, #94a3b8);
-      cursor: pointer;
-      text-align: left;
-    }
-
-    .diagnostics-toggle-btn:hover {
-      color: var(--primary-text-color, #ffffff);
-    }
-
-    .diagnostics-drawer {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding-top: 8px;
-      animation: fadeIn 0.15s ease-in-out;
-    }
-
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(-4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .diag-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .diag-pill {
-      display: inline-flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 4px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 6px;
-      padding: 4px 9px;
-      font-size: 0.76rem;
-      line-height: 1.3;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    .diag-label {
-      color: var(--secondary-text-color, #94a3b8);
-      font-weight: 500;
-    }
-
-    .diag-value {
-      font-weight: 600;
-      color: var(--primary-text-color, #f1f5f9);
-      word-break: break-word;
-    }
-
     /* Grouped-by-room temperature sensor contributions */
     .sensor-contrib-section {
       margin-top: 2px;
@@ -871,7 +826,8 @@ export class HvacFusionStatusCard extends LitElement {
       font-weight: 600;
       margin-left: 4px;
     }
-  `;
+  `
+  ];
 
   render() {
     if (!this.config?.entity) {
@@ -901,9 +857,10 @@ export class HvacFusionStatusCard extends LitElement {
 
     const selectedDay = DAYS_OF_WEEK[this.selectedDayIndex];
     const dayLabel = DAY_LABELS[selectedDay];
-    const todayIndex = (new Date().getDay() + 6) % 7;
+    const todayIndex = getTodayIndex();
     const isViewingToday = this.selectedDayIndex === todayIndex;
     const dayBlocks = this.blocksByDay[selectedDay] || [];
+    const unit = this.config.temperature_unit || '°F';
 
     // NOW needle calculation
     const now = new Date();
@@ -959,43 +916,34 @@ export class HvacFusionStatusCard extends LitElement {
                   ${dayBlocks.map((block) => {
                     const left = (block.startMinutes / 1440) * 100;
                     const width = ((block.endMinutes - block.startMinutes) / 1440) * 100;
-                    const timeRange = `${formatTimeDisplay(block.startMinutes)} – ${formatTimeDisplay(block.endMinutes)}`;
-                    const tooltip = block.isGeneric
-                      ? `Non-Climate Block: No HVAC targets (${timeRange})`
-                      : block.hvac_mode === 'heat_cool'
-                      ? `Dual: Heat ${block.heat_to}°, Cool ${block.cool_to}° (${timeRange})`
-                      : block.hvac_mode === 'heat'
-                      ? `Heat: ${block.heat_to}° (${timeRange})`
-                      : block.hvac_mode === 'cool'
-                      ? `Cool: ${block.cool_to}° (${timeRange})`
-                      : `Off (${timeRange})`;
+                    const tooltip = formatBlockTooltip(block);
 
-                    if (block.hvac_mode === 'heat_cool') {
+                    if (block.hvac_mode === HvacMode.HEAT_COOL) {
                       const isWide = block.endMinutes - block.startMinutes >= 180;
                       return html`
                         <div class="timeline-block" style="left: ${left}%; width: ${width}%;" title=${tooltip}>
                           <div class="dual-band ${isWide ? 'side-by-side' : ''}">
-                            <div class="band-half" style="background: ${getCoolColor(block.cool_to)}; color: ${getCoolTextColor(block.cool_to)};">
+                            <div class="band-half" style="background: ${getCoolColor(block.cool_to, unit)}; color: ${getCoolTextColor(block.cool_to, unit)};">
                               <span class="band-label">${block.cool_to}°</span>
                             </div>
-                            <div class="band-half" style="background: ${getHeatColor(block.heat_to)}; color: ${getHeatTextColor(block.heat_to)};">
+                            <div class="band-half" style="background: ${getHeatColor(block.heat_to, unit)}; color: ${getHeatTextColor(block.heat_to, unit)};">
                               <span class="band-label">${block.heat_to}°</span>
                             </div>
                           </div>
                         </div>
                       `;
-                    } else if (block.hvac_mode === 'heat') {
+                    } else if (block.hvac_mode === HvacMode.HEAT) {
                       return html`
                         <div class="timeline-block" style="left: ${left}%; width: ${width}%;" title=${tooltip}>
-                          <div class="band-single" style="background: ${getHeatColor(block.heat_to)}; color: ${getHeatTextColor(block.heat_to)};">
+                          <div class="band-single" style="background: ${getHeatColor(block.heat_to, unit)}; color: ${getHeatTextColor(block.heat_to, unit)};">
                             <span class="band-label">${block.heat_to}°</span>
                           </div>
                         </div>
                       `;
-                    } else if (block.hvac_mode === 'cool') {
+                    } else if (block.hvac_mode === HvacMode.COOL) {
                       return html`
                         <div class="timeline-block" style="left: ${left}%; width: ${width}%;" title=${tooltip}>
-                          <div class="band-single" style="background: ${getCoolColor(block.cool_to)}; color: ${getCoolTextColor(block.cool_to)};">
+                          <div class="band-single" style="background: ${getCoolColor(block.cool_to, unit)}; color: ${getCoolTextColor(block.cool_to, unit)};">
                             <span class="band-label">${block.cool_to}°</span>
                           </div>
                         </div>
@@ -1042,14 +990,14 @@ export class HvacFusionStatusCard extends LitElement {
                 <div class="boost-controls">
                   <button
                     class="boost-btn boost-btn-warm"
-                    @click=${() => this.triggerComfortBoost('too_cold')}
+                    @click=${() => this.triggerComfortBoost(ComfortBoostFeeling.TOO_COLD)}
                     title="Applies a temporary +2°F boost that automatically decays back to schedule"
                   >
                     🔥 Warmer (+2°)
                   </button>
                   <button
                     class="boost-btn boost-btn-cool"
-                    @click=${() => this.triggerComfortBoost('too_hot')}
+                    @click=${() => this.triggerComfortBoost(ComfortBoostFeeling.TOO_HOT)}
                     title="Applies a temporary -2°F cooling boost that automatically decays back to schedule"
                   >
                     ❄️ Cooler (-2°)
@@ -1108,7 +1056,7 @@ export class HvacFusionStatusCard extends LitElement {
     return list.includes(attrKey);
   }
 
-  private renderDiagnosticAttributes(attrs: Record<string, any>) {
+  private renderDiagnosticAttributes(attrs: Record<string, unknown>) {
     const pills = [];
     const pill = (label: string, value: string, color?: string, tooltip?: string) => html`
       <div class="diag-pill" title="${tooltip || `${label}: ${value}`}">
@@ -1118,7 +1066,7 @@ export class HvacFusionStatusCard extends LitElement {
     `;
 
     if (this.shouldShowAttribute('phase')) {
-      const rawPhase = attrs.phase || 'plateau_maintenance';
+      const rawPhase = String(attrs.phase || 'plateau_maintenance');
       const label = rawPhase.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
       pills.push(pill('System Phase', label));
     }
@@ -1218,12 +1166,16 @@ export class HvacFusionStatusCard extends LitElement {
     }
 
     if (this.shouldShowAttribute('active_delivery_units')) {
-      const units = attrs.active_delivery_units || [];
+      const units = Array.isArray(attrs.active_delivery_units)
+        ? (attrs.active_delivery_units as string[])
+        : [];
       pills.push(pill('Delivery Units', units.length > 0 ? units.join(', ') : 'None'));
     }
 
     if (this.shouldShowAttribute('cycling_emitters')) {
-      const cycling = attrs.cycling_emitters || [];
+      const cycling = Array.isArray(attrs.cycling_emitters)
+        ? (attrs.cycling_emitters as string[])
+        : [];
       pills.push(pill('Cycling Emitters', cycling.length > 0 ? cycling.join(', ') : 'None'));
     }
 
@@ -1288,7 +1240,7 @@ export class HvacFusionStatusCard extends LitElement {
     return html`<span class="occ-badge neutral" title="No occupancy sensor in this room">—</span>`;
   }
 
-  private renderSensorContributions(attrs: Record<string, any>) {
+  private renderSensorContributions(attrs: Record<string, unknown>) {
     if (!this.shouldShowAttribute('temp_sensor_contributions')) {
       return '';
     }
@@ -1377,13 +1329,6 @@ export class HvacFusionStatusCard extends LitElement {
   }
 }
 
-// Register both custom:hvac-fusion-status-card and legacy alias custom:climate-preset-timeline
 if (!customElements.get('hvac-fusion-status-card')) {
   customElements.define('hvac-fusion-status-card', HvacFusionStatusCard);
-}
-if (!customElements.get('climate-preset-timeline')) {
-  customElements.define(
-    'climate-preset-timeline',
-    class extends HvacFusionStatusCard {}
-  );
 }
