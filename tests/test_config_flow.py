@@ -321,7 +321,7 @@ async def test_options_flow_policies_menu_conditional_sections(
     assert saved[CONF_CYCLING_BAND] == 2.5
     assert saved[CONF_EVALUATION_INTERVAL_MINUTES] == 15
 
-    # 2. Gas boiler only: gas and policies sections present, electricity/propane/limits absent
+    # 2. Gas boiler only: gas, limits (freeze protection only), and policies sections present; electricity/propane absent
     entry_gas = MockConfigEntry(
         domain=DOMAIN,
         title="HVAC Fusion Gas",
@@ -349,10 +349,18 @@ async def test_options_flow_policies_menu_conditional_sections(
 
     schema_keys_gas = [str(k) for k in result2["data_schema"].schema]
     assert any("gas_section" in k for k in schema_keys_gas)
+    assert any("limits_section" in k for k in schema_keys_gas)
     assert any("policies_section" in k for k in schema_keys_gas)
     assert not any("electricity_section" in k for k in schema_keys_gas)
     assert not any("propane_section" in k for k in schema_keys_gas)
-    assert not any("limits_section" in k for k in schema_keys_gas)
+    limits_sec_gas = next(
+        val
+        for key, val in result2["data_schema"].schema.items()
+        if "limits_section" in str(key)
+    )
+    limits_keys_gas = {str(k) for k in limits_sec_gas.schema.schema}
+    assert "freeze_protection_temp_f" in limits_keys_gas
+    assert CONF_HEAT_PUMP_SAFETY_BAND_F not in limits_keys_gas
 
     result2 = await hass.config_entries.options.async_configure(
         result2["flow_id"],
@@ -1797,3 +1805,94 @@ async def test_entity_selectors_exclude_own_hvac_fusion_entities(
     emitter_excluded = _get_selector_cfg(res3_add, CONF_ENTITY_ID)["exclude_entities"]
     assert own_climate.entity_id in emitter_excluded
     assert other_climate.entity_id not in emitter_excluded
+
+
+@pytest.mark.asyncio
+async def test_options_flow_freeze_protection_and_producer_offline(
+    hass: HomeAssistant,
+) -> None:
+    """Verify freeze_protection_temp_f in policies_menu and offline toggle on all producers."""
+    from custom_components.hvac_fusion.const import (
+        CONF_FREEZE_PROTECTION_TEMP_F,
+        CONF_OFFLINE,
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="HVAC Fusion",
+        data={
+            CONF_NAME: "HVAC Fusion",
+            CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor.outdoor_temp",
+            CONF_TARIFFS: {
+                CONF_ELECTRIC_COST_PER_KWH: 0.25,
+                CONF_GAS_COST_PER_THERM: 1.80,
+            },
+            CONF_PRODUCERS: {
+                "odu1": {
+                    CONF_NAME: "ODU 1",
+                    CONF_TYPE: "heat_pump",
+                    CONF_PROFILE: "generic/cold_climate_heat_pump.json",
+                    CONF_NOMINAL_BTU: 24000.0,
+                },
+                "boiler": {
+                    CONF_NAME: "Boiler",
+                    CONF_TYPE: "modulating_boiler",
+                    CONF_PROFILE: "generic/modulating_condensing_boiler.json",
+                    CONF_NOMINAL_BTU: 150000.0,
+                    CONF_FUEL_TYPE: "natural_gas",
+                },
+            },
+            CONF_SPACES: [],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    # 1. Tune freeze_protection_temp_f via policies_menu limits_section
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "policies_menu"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {"limits_section": {CONF_FREEZE_PROTECTION_TEMP_F: 42.0}},
+    )
+    assert res["step_id"] == "init"
+
+    # 2. Mark heat pump producer offline via producer_edit advanced_section
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "producers_menu"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"producer_action": "odu1"}
+    )
+    assert res["step_id"] == "producer_edit"
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"],
+        {
+            CONF_NAME: "ODU 1",
+            CONF_TYPE: "heat_pump",
+            "heat_pump_profile": "generic/cold_climate_heat_pump.json",
+            CONF_NOMINAL_BTU: 24000.0,
+            "advanced_section": {CONF_OFFLINE: True},
+        },
+    )
+    assert res["step_id"] == "producers_menu"
+    # Verify [Offline] badge appears in producers_menu selector options
+    prod_sel = next(
+        v for k, v in res["data_schema"].schema.items() if str(k) == "producer_action"
+    )
+    odu_opt = next(o for o in prod_sel.config["options"] if o["value"] == "odu1")
+    assert "[Offline]" in odu_opt["label"]
+
+    # Commit and check saved options
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"producer_action": "back"}
+    )
+    res = await hass.config_entries.options.async_configure(
+        res["flow_id"], {"next_step_id": "finish"}
+    )
+    await hass.async_block_till_done()
+
+    assert res["data"][CONF_FREEZE_PROTECTION_TEMP_F] == 42.0
+    assert res["data"][CONF_PRODUCERS]["odu1"][CONF_OFFLINE] is True
+    assert CONF_OFFLINE not in res["data"][CONF_PRODUCERS]["boiler"]

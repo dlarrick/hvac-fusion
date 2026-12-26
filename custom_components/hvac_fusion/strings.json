@@ -85,10 +85,14 @@
             }
           },
           "limits_section": {
-            "name": "Operating Limits",
-            "description": "Low ambient safety thresholds for heat pump operation.",
+            "name": "Operating & Safety Limits",
+            "description": "Low ambient safety band for heat pumps and space freeze-protection fail-safe.",
             "data": {
-              "heat_pump_safety_band_f": "Heat Pump Low Ambient Safety Band (°F)"
+              "heat_pump_safety_band_f": "Heat Pump Low Ambient Safety Band (°F)",
+              "freeze_protection_temp_f": "Space Freeze-Protection Threshold (°F)"
+            },
+            "data_description": {
+              "freeze_protection_temp_f": "If any space drops below this temperature, call for heat on all available safe online emitters regardless of schedule (even Off) or open-window pause. Inactive in Dry-Run mode; set to 0 to disable."
             }
           },
           "policies_section": {
@@ -118,7 +122,8 @@
           "control_enabled": "Enable Physical Control (Uncheck for Dry-Run mode)",
           "cycling_band_deg": "Setpoint Cycling Band (°F)",
           "max_comfort_boost_f": "Max Comfort Boost & Sensor Compensation (°F)",
-          "evaluation_interval_minutes": "Evaluation Interval (minutes)"
+          "evaluation_interval_minutes": "Evaluation Interval (minutes)",
+          "freeze_protection_temp_f": "Space Freeze-Protection Threshold (°F)"
         }
       },
       "producers_menu": {
@@ -158,8 +163,9 @@
         "sections": {
           "advanced_section": {
             "name": "Advanced / Calibrated Parameters",
-            "description": "Boiler supply-temperature reset curves and primary-loop hydraulics. Most users should leave defaults or calibrate with an AI advisor via Home Assistant MCP.",
+            "description": "Maintenance offline toggle (all producers) and boiler supply-temperature reset / primary-loop hydraulics (modulating boilers). Most users should leave calibration defaults or tune with an AI advisor via Home Assistant MCP.",
             "data": {
+              "offline": "Mark Producer Offline (Failure / Maintenance / Seasonal Shutdown)",
               "reset_mode": "Boiler Supply Reset Mode",
               "demand_ramp_base_temp_f": "Demand-Ramp Starting Supply Temp (°F)",
               "demand_ramp_rate_f_per_min": "Demand-Ramp Rate (°F/min)",
@@ -168,6 +174,7 @@
               "reset_advanced_defaults": "Reset advanced boiler parameters to defaults"
             },
             "data_description": {
+              "offline": "Excludes this producer and all of its emitters from heating, cooling, shortfall, and freeze-protection dispatch while it is down for failure, maintenance, or seasonal shutdown.",
               "reset_mode": "Overrides the Outdoor Reset toggle when set explicitly (Fixed, Outdoor Reset, or Demand-Based Ramp).",
               "primary_flow_gpm": "Boiler primary circulator flow rate used to estimate return water temperature and condensing efficiency."
             }

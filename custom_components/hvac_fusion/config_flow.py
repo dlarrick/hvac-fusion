@@ -47,6 +47,7 @@ from .const import (
     CONF_ENVELOPE_SCORE,
     CONF_EVALUATION_INTERVAL_MINUTES,
     CONF_FLOOR_AREA,
+    CONF_FREEZE_PROTECTION_TEMP_F,
     CONF_FUEL_TYPE,
     CONF_GAS_COST_PER_THERM,
     CONF_GAS_RATE_SENSOR,
@@ -58,6 +59,7 @@ from .const import (
     CONF_MAX_COMFORT_BOOST_F,
     CONF_NOMINAL_BTU,
     CONF_OCCUPANCY_SENSORS,
+    CONF_OFFLINE,
     CONF_OFFSET,
     CONF_OIL_COST_PER_GAL,
     CONF_OIL_RATE_SENSOR,
@@ -86,11 +88,14 @@ from .const import (
     DEFAULT_DEMAND_RAMP_MAX_TEMP_F,
     DEFAULT_ENVELOPE_SCORE,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
+    DEFAULT_FREEZE_PROTECTION_TEMP_F,
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_THERMAL_MASS,
     DOMAIN,
     MAX_COMFORT_BOOST_LIMIT_F,
+    MAX_FREEZE_PROTECTION_TEMP_F,
+    MIN_FREEZE_PROTECTION_TEMP_F,
     EmitterConfigType,
 )
 from .profile_store import (
@@ -859,6 +864,13 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 self._options[CONF_HEAT_PUMP_SAFETY_BAND_F] = float(
                     limits_sec[CONF_HEAT_PUMP_SAFETY_BAND_F]
                 )
+            if (
+                CONF_FREEZE_PROTECTION_TEMP_F in limits_sec
+                and limits_sec[CONF_FREEZE_PROTECTION_TEMP_F] is not None
+            ):
+                self._options[CONF_FREEZE_PROTECTION_TEMP_F] = float(
+                    limits_sec[CONF_FREEZE_PROTECTION_TEMP_F]
+                )
 
             pol_sec = user_input.get("policies_section") or user_input
             if CONF_CONTROL_ENABLED in pol_sec:
@@ -924,20 +936,31 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 )
             )
 
+        limits_fields: dict[Any, Any] = {}
         if has_heat_pumps:
-            schema_dict[vol.Optional("limits_section")] = section(
-                vol.Schema(
-                    {
-                        vol.Optional(
-                            CONF_HEAT_PUMP_SAFETY_BAND_F,
-                            default=self._options.get(
-                                CONF_HEAT_PUMP_SAFETY_BAND_F,
-                                DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
-                            ),
-                        ): _num_box(0.0, 20.0, 0.5),
-                    }
+            limits_fields[
+                vol.Optional(
+                    CONF_HEAT_PUMP_SAFETY_BAND_F,
+                    default=self._options.get(
+                        CONF_HEAT_PUMP_SAFETY_BAND_F,
+                        DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+                    ),
                 )
+            ] = _num_box(0.0, 20.0, 0.5)
+        limits_fields[
+            vol.Optional(
+                CONF_FREEZE_PROTECTION_TEMP_F,
+                default=self._options.get(
+                    CONF_FREEZE_PROTECTION_TEMP_F,
+                    DEFAULT_FREEZE_PROTECTION_TEMP_F,
+                ),
             )
+        ] = _num_box(
+            MIN_FREEZE_PROTECTION_TEMP_F,
+            MAX_FREEZE_PROTECTION_TEMP_F,
+            1.0,
+        )
+        schema_dict[vol.Optional("limits_section")] = section(vol.Schema(limits_fields))
 
         schema_dict[vol.Optional("policies_section")] = section(
             vol.Schema(
@@ -1051,21 +1074,29 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
             )
         ] = _bool()
 
-        if is_edit and norm_type == "modulating_boiler":
-            curr_rm = conf.get(CONF_RESET_MODE)
-            rm_default = (
-                curr_rm if curr_rm in {m.value for m in BoilerResetMode} else "auto"
-            )
+        if is_edit:
             adv_fields: dict[Any, Any] = {
-                vol.Optional(CONF_RESET_MODE, default=rm_default): _dropdown(
-                    _RESET_MODE_OPTIONS
-                ),
+                vol.Optional(
+                    CONF_OFFLINE, default=bool(conf.get(CONF_OFFLINE, False))
+                ): _bool(),
             }
-            for key, lo, hi in _BOILER_ADV_FLOAT_SPECS:
-                adv_fields[
-                    vol.Optional(key, description={"suggested_value": conf.get(key)})
-                ] = _num_box(lo, hi)
-            adv_fields[vol.Optional("reset_advanced_defaults", default=False)] = _bool()
+            if norm_type == "modulating_boiler":
+                curr_rm = conf.get(CONF_RESET_MODE)
+                rm_default = (
+                    curr_rm if curr_rm in {m.value for m in BoilerResetMode} else "auto"
+                )
+                adv_fields[vol.Optional(CONF_RESET_MODE, default=rm_default)] = (
+                    _dropdown(_RESET_MODE_OPTIONS)
+                )
+                for key, lo, hi in _BOILER_ADV_FLOAT_SPECS:
+                    adv_fields[
+                        vol.Optional(
+                            key, description={"suggested_value": conf.get(key)}
+                        )
+                    ] = _num_box(lo, hi)
+                adv_fields[vol.Optional("reset_advanced_defaults", default=False)] = (
+                    _bool()
+                )
             schema_dict[vol.Optional("advanced_section")] = section(
                 vol.Schema(adv_fields), {"collapsed": True}
             )
@@ -1092,7 +1123,13 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
 
         producers = self._options.setdefault(CONF_PRODUCERS, {})
         items = [
-            {"value": p_id, "label": f"{p_conf.get(CONF_NAME, p_id)} ({p_id})"}
+            {
+                "value": p_id,
+                "label": (
+                    f"{p_conf.get(CONF_NAME, p_id)} ({p_id})"
+                    + (" [Offline]" if p_conf.get(CONF_OFFLINE) else "")
+                ),
+            }
             for p_id, p_conf in producers.items()
         ]
         return self._show_list_menu(
@@ -1208,6 +1245,12 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                     )
                 else:
                     p_conf.pop(CONF_FUEL_TYPE, None)
+
+                if isinstance(adv_raw, dict) and CONF_OFFLINE in adv_raw:
+                    if bool(adv_raw[CONF_OFFLINE]):
+                        p_conf[CONF_OFFLINE] = True
+                    else:
+                        p_conf.pop(CONF_OFFLINE, None)
 
                 if p_type in _MOD_BOILER_PRODUCER_TYPES:
                     p_conf[CONF_HAS_OUTDOOR_RESET] = bool(

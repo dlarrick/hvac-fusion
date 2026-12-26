@@ -26,6 +26,7 @@ class ProducerStatus(StrEnum):
     COOLING = "cooling"
     ACTIVE = "active"
     LOCKED_OUT = "locked_out"
+    OFFLINE = "offline"
 
 
 class EmitterConfigType(StrEnum):
@@ -111,6 +112,7 @@ class RecoveryRateUnavailableReason(StrEnum):
     """Reason a modeled space recovery rate could not be computed for a source."""
 
     LOCKED_OUT_BELOW_OPERATING_ENVELOPE = "locked_out_below_operating_envelope"
+    PRODUCER_OFFLINE = "producer_offline"
     HYDRONIC_ELEMENTS_NOT_CONFIGURED = "hydronic_elements_not_configured"
     SHARED_BOILER_SECONDARY = "shared_boiler_secondary"
     NON_MODULATING_BOILER = "non_modulating_boiler"
@@ -226,6 +228,11 @@ CONF_HYDRONIC_ELEMENTS = "hydronic_elements"
 CONF_DESIGN_GPM = "design_gpm"
 CONF_HEAT_PUMP_SAFETY_BAND_F = "heat_pump_safety_band_f"
 DEFAULT_HEAT_PUMP_SAFETY_BAND_F = 5.0
+CONF_FREEZE_PROTECTION_TEMP_F = "freeze_protection_temp_f"
+DEFAULT_FREEZE_PROTECTION_TEMP_F = 45.0
+MIN_FREEZE_PROTECTION_TEMP_F = 0.0
+MAX_FREEZE_PROTECTION_TEMP_F = 60.0
+CONF_OFFLINE = "offline"
 
 # Generic modulating boiler defaults (matching hvac_crossover.ModulatingBoilerProducer).
 DEFAULT_BOILER_PRIMARY_FLOW_GPM = 12.0

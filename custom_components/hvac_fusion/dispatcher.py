@@ -590,7 +590,11 @@ async def _async_dispatch_hydronic_zones(
                 manager._cycling_state.pop(cand_id, None)
                 manager._cycling_logged.discard(cand_id)
                 _clear_emitter_compensation(manager, cand_id)
-            if state and state.state != HVACMode.OFF:
+            if (
+                state
+                and state.state != HVACMode.OFF
+                and str(state.state or "").strip().lower() not in _UNAVAILABLE_STATES
+            ):
                 _LOGGER.info("Set hydronic %s to off", entity_id)
                 await _async_set_hvac_mode(
                     manager, entity_id, HVACMode.OFF, dry_run=dry_run
@@ -833,7 +837,12 @@ async def _async_dispatch_mini_splits(
                 manager._cycling_logged.discard(e_id)
                 manager._overshoot_standby.discard(e_id)
                 _clear_emitter_compensation(manager, e_id)
-                if state and state.state != HVACMode.OFF:
+                if (
+                    state
+                    and state.state != HVACMode.OFF
+                    and str(state.state or "").strip().lower()
+                    not in _UNAVAILABLE_STATES
+                ):
                     _LOGGER.info("Set mini-split %s mode to off", entity_id)
                     await _async_set_hvac_mode(
                         manager, entity_id, HVACMode.OFF, dry_run=dry_run

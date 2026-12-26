@@ -47,6 +47,7 @@ from .const import (
     CONF_LOAD_FACTOR,
     CONF_MIN_FIRE_BTU,
     CONF_NOMINAL_BTU,
+    CONF_OFFLINE,
     CONF_OFFSET,
     CONF_PRIMARY_FLOW_GPM,
     CONF_PRIORITY,
@@ -277,6 +278,8 @@ def build_topology(
         else:
             fuel = FuelType.NATURAL_GAS
 
+        is_offline = bool(p_conf.get(CONF_OFFLINE, False))
+        prod: Any = None
         if profile_name:
             resolved_path = profile_path_resolver(profile_name)
             nominal_val = p_conf.get(CONF_NOMINAL_BTU)
@@ -289,7 +292,6 @@ def build_topology(
             )
             if isinstance(prod, ModulatingBoilerProducer):
                 configure_modulating_boiler(prod, p_conf)
-            producers.append(prod)
         elif p_type in ("boiler", ProducerType.MODULATING_BOILER.value):
             prod = ModulatingBoilerProducer(
                 id=p_id,
@@ -302,42 +304,38 @@ def build_topology(
                 else None,
             )
             configure_modulating_boiler(prod, p_conf)
-            producers.append(prod)
         elif p_type == ProducerType.ATMOSPHERIC_BOILER.value:
-            producers.append(
-                AtmosphericBoilerProducer(
-                    id=p_id,
-                    name=p_name,
-                    nominal_btu=float(p_conf.get(CONF_NOMINAL_BTU, 100000.0)),
-                    fuel_type=fuel,
-                    rated_afue=float(p_conf.get(CONF_RATED_AFUE, 0.83)),
-                )
+            prod = AtmosphericBoilerProducer(
+                id=p_id,
+                name=p_name,
+                nominal_btu=float(p_conf.get(CONF_NOMINAL_BTU, 100000.0)),
+                fuel_type=fuel,
+                rated_afue=float(p_conf.get(CONF_RATED_AFUE, 0.83)),
             )
         elif p_type == ProducerType.STEAM_BOILER.value:
-            producers.append(
-                SteamBoilerProducer(
-                    id=p_id,
-                    name=p_name,
-                    nominal_btu=float(p_conf.get(CONF_NOMINAL_BTU, 100000.0)),
-                    fuel_type=fuel,
-                    rated_afue=float(p_conf.get(CONF_RATED_AFUE, 0.81)),
-                )
+            prod = SteamBoilerProducer(
+                id=p_id,
+                name=p_name,
+                nominal_btu=float(p_conf.get(CONF_NOMINAL_BTU, 100000.0)),
+                fuel_type=fuel,
+                rated_afue=float(p_conf.get(CONF_RATED_AFUE, 0.81)),
             )
         elif p_type == ProducerType.FURNACE.value:
-            producers.append(
-                FurnaceProducer(
-                    id=p_id,
-                    name=p_name,
-                    nominal_btu=float(p_conf.get(CONF_NOMINAL_BTU, 80000.0)),
-                    fuel_type=fuel,
-                    rated_afue=float(p_conf.get(CONF_RATED_AFUE, 0.80)),
-                )
+            prod = FurnaceProducer(
+                id=p_id,
+                name=p_name,
+                nominal_btu=float(p_conf.get(CONF_NOMINAL_BTU, 80000.0)),
+                fuel_type=fuel,
+                rated_afue=float(p_conf.get(CONF_RATED_AFUE, 0.80)),
             )
         else:
             _LOGGER.warning(
                 "Producer %s requires either a profile or known producer type",
                 p_id,
             )
+        if prod is not None:
+            prod.offline = is_offline
+            producers.append(prod)
 
     role_map = {
         SharedBoilerRole.PRIMARY.value: SharedBoilerRole.PRIMARY,

@@ -496,7 +496,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
     @property
     def hvac_action(self) -> HVACAction | None:
         """Pass through active calling state from underlying physical climate entities."""
-        if self._attr_hvac_mode == HVACMode.OFF:
+        if self._attr_hvac_mode == HVACMode.OFF and not self._active_delivery_units:
             return HVACAction.OFF
 
         if not self._active_delivery_units:

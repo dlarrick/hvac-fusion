@@ -4,8 +4,8 @@ Enforces strict safety & hardware-membership boundaries for MCP/LLM callers:
 - Calibration updates may ONLY modify whitelisted calibration fields on existing
   producers, spaces, emitters, and outdoor fallback sensors.
 - Adding/deleting producers/spaces/emitters, changing physical actuation `entity_id`s,
-  flipping `control_enabled`, or changing `heat_pump_safety_band_f` remain strictly
-  GUI-only.
+  flipping `control_enabled`, or changing `heat_pump_safety_band_f` /
+  `freeze_protection_temp_f` remain strictly GUI-only.
 - Config backups carry the manifest integration version and refuse cross-version
   restores; restoring preserves current GUI-only safety & hardware membership fields.
 """
@@ -47,6 +47,7 @@ from .const import (
     CONF_ENVELOPE_SCORE,
     CONF_EVALUATION_INTERVAL_MINUTES,
     CONF_FLOOR_AREA,
+    CONF_FREEZE_PROTECTION_TEMP_F,
     CONF_FUEL_TYPE,
     CONF_HAS_OUTDOOR_RESET,
     CONF_HEAT_PUMP_SAFETY_BAND_F,
@@ -56,6 +57,7 @@ from .const import (
     CONF_MAX_COMFORT_BOOST_F,
     CONF_NOMINAL_BTU,
     CONF_OCCUPANCY_SENSORS,
+    CONF_OFFLINE,
     CONF_OFFSET,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
     CONF_OUTDOOR_TEMPERATURE_FALLBACK_ENTITIES,
@@ -83,6 +85,7 @@ from .const import (
     DEFAULT_DEMAND_RAMP_MAX_TEMP_F,
     DEFAULT_ENVELOPE_SCORE,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
+    DEFAULT_FREEZE_PROTECTION_TEMP_F,
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_THERMAL_MASS,
@@ -156,7 +159,9 @@ _ALLOWED_TOP_LEVEL_UPDATE_KEYS = frozenset(
         CONF_SPACES,
     }
 )
-_ALLOWED_PRODUCER_UPDATE_KEYS = frozenset({CONF_PROFILE, *_BOILER_ONLY_KEYS})
+_ALLOWED_PRODUCER_UPDATE_KEYS = frozenset(
+    {CONF_PROFILE, CONF_OFFLINE, *_BOILER_ONLY_KEYS}
+)
 _SPACE_SCALAR_AND_SENSOR_KEYS = (
     CONF_ENVELOPE_SCORE,
     CONF_THERMAL_MASS,
@@ -637,6 +642,17 @@ async def _async_apply_producer_patch(
             p_conf[CONF_PROFILE] = canonical
             record(f"producers.{p_id}.{CONF_PROFILE}", before_prof, canonical)
 
+    if CONF_OFFLINE in patch:
+        raw_offline = patch[CONF_OFFLINE]
+        if not isinstance(raw_offline, bool):
+            raise ValueError(f"{field_prefix}.{CONF_OFFLINE} must be a boolean.")
+        before_offline = bool(p_conf.get(CONF_OFFLINE, False))
+        if raw_offline:
+            p_conf[CONF_OFFLINE] = True
+        else:
+            p_conf.pop(CONF_OFFLINE, None)
+        record(f"producers.{p_id}.{CONF_OFFLINE}", before_offline, raw_offline)
+
     if any(k in patch for k in _BOILER_ONLY_KEYS) and not is_mod_boiler:
         raise ValueError(
             f"Producer '{p_id}' is type '{p_type_str}'; boiler reset/flow "
@@ -942,6 +958,7 @@ _PRODUCER_SNAPSHOT_SPEC = {
     "fuel_type": CONF_FUEL_TYPE,
     "nominal_btu": CONF_NOMINAL_BTU,
     "has_outdoor_reset": CONF_HAS_OUTDOOR_RESET,
+    "offline": (CONF_OFFLINE, False),
 }
 _EMITTER_SNAPSHOT_SPEC = {
     "type": CONF_TYPE,
@@ -964,6 +981,10 @@ _POLICY_SNAPSHOT_SPEC = {
     "heat_pump_safety_band_f": (
         CONF_HEAT_PUMP_SAFETY_BAND_F,
         DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+    ),
+    "freeze_protection_temp_f": (
+        CONF_FREEZE_PROTECTION_TEMP_F,
+        DEFAULT_FREEZE_PROTECTION_TEMP_F,
     ),
 }
 _TARIFF_SNAPSHOT_SPEC = {
@@ -1438,12 +1459,17 @@ async def async_restore_config_backup(
                 if not (isinstance(cur_p, dict) and isinstance(src_p, dict)):
                     continue
                 p_type_str = str(cur_p.get(CONF_TYPE) or "")
-                keys_to_sync: list[str] = []
+                keys_to_sync: list[str] = [CONF_OFFLINE]
                 if CONF_PROFILE in src_p or p_type_str not in _HEAT_PUMP_TYPES:
                     keys_to_sync.append(CONF_PROFILE)
                 if p_type_str in _MODULATING_BOILER_TYPES:
                     keys_to_sync.extend(_BOILER_ONLY_KEYS)
-                patch = {k: src_p.get(k) for k in keys_to_sync}
+                patch = {
+                    k: (
+                        bool(src_p.get(k, False)) if k == CONF_OFFLINE else src_p.get(k)
+                    )
+                    for k in keys_to_sync
+                }
                 await _async_apply_producer_patch(
                     hass,
                     p_id,
@@ -1531,6 +1557,7 @@ async def async_restore_config_backup(
         "preserved_gui_only_fields": [
             CONF_CONTROL_ENABLED,
             CONF_HEAT_PUMP_SAFETY_BAND_F,
+            CONF_FREEZE_PROTECTION_TEMP_F,
             "producer_and_space_membership",
             "physical_emitter_entity_ids",
         ],

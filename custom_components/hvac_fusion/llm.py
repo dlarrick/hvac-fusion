@@ -211,6 +211,15 @@ _PRODUCER_UPDATE_SCHEMA = probatio.Schema(
             description="Producer profile ID ('<make>/<model>.json' or 'custom/<make>/<model>.json') matching producer category.",
         ): _NON_EMPTY_STRING,
         probatio.Optional(
+            "offline",
+            description=(
+                "All producers: set true to exclude this producer and its emitters from all dispatch "
+                "during equipment failure, maintenance, or seasonal shutdown (preserves emitter "
+                "calibration; never delete a producer for temporary or seasonal outages). "
+                "Set false to bring it back online."
+            ),
+        ): bool,
+        probatio.Optional(
             "reset_mode",
             description="Modulating boiler only: 'fixed', 'outdoor_reset', or 'demand_ramp' (or null to reset).",
         ): probatio.Any(None, probatio.In([m.value for m in BoilerResetMode])),
@@ -326,11 +335,15 @@ _ADVISOR_PROMPT = (
     "HVAC Fusion advisor tools are available on this API. Call "
     "hvac_fusion__get_advisor_guide(topic='index') to fetch relevant workflow "
     "guides before building custom equipment profiles or calibrating spaces, "
-    "boilers, or schedules. Call hvac_fusion__get_ui_structure when guiding "
-    "the user through GUI-only configuration menus (such as adding/deleting "
-    "producers, spaces, or emitters, or toggling live control). Before writing "
-    "calibration changes, consider calling hvac_fusion__export_config_backup "
-    "so the user can restore if needed."
+    "boilers, or schedules. For equipment failure, maintenance, or seasonal "
+    "shutdown, mark the producer offline (producers.<id>.offline=true) via "
+    "hvac_fusion__update_calibration rather than deleting the producer (which "
+    "wipes calibrated emitters) or altering tariffs. Call "
+    "hvac_fusion__get_ui_structure when guiding the user through GUI-only "
+    "configuration menus (such as adding/deleting producers, spaces, or "
+    "emitters, toggling live control, or changing safety/freeze-protection "
+    "thresholds). Before writing calibration changes, consider calling "
+    "hvac_fusion__export_config_backup so the user can restore if needed."
 )
 
 
@@ -897,12 +910,14 @@ class UpdateCalibrationTool(_HvacFusionToolBase):
     name = "hvac_fusion__update_calibration"
     title = "Update HVAC Fusion calibration parameters"
     description = (
-        "Apply validated calibration updates to existing HVAC Fusion producers, spaces, "
+        "Apply validated calibration updates to existing HVAC Fusion producers (including "
+        "marking a producer offline for failure, maintenance, or seasonal shutdown), spaces, "
         "emitters, and outdoor fallback sensors, recording a timestamped audit note in "
         "calibration_notes. Cannot add/remove producers, spaces, or emitters, change "
         "physical actuation entity_ids, flip control_enabled, or alter "
-        "heat_pump_safety_band_f (those remain GUI-only). Emitter updates are keyed by "
-        "emitter index string ('0', '1', ...) from get_diagnostic_snapshot."
+        "heat_pump_safety_band_f / freeze_protection_temp_f (those remain GUI-only). "
+        "Emitter updates are keyed by emitter index string ('0', '1', ...) from "
+        "get_diagnostic_snapshot."
     )
     annotations = ToolAnnotations(
         read_only=False, destructive=False, idempotent=True, open_world=False
@@ -985,7 +1000,8 @@ class RestoreConfigBackupTool(_HvacFusionToolBase):
         "hvac_fusion__export_config_backup. Strictly refuses restores if the backup's "
         "HVAC Fusion software version does not match the currently installed version, "
         "and preserves current GUI-only safety settings (control_enabled, "
-        "heat_pump_safety_band_f, producer/space membership, and physical entity_ids)."
+        "heat_pump_safety_band_f, freeze_protection_temp_f, producer/space membership, "
+        "and physical entity_ids)."
     )
     annotations = ToolAnnotations(
         read_only=False, destructive=True, idempotent=True, open_world=False

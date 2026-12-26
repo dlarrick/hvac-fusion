@@ -156,6 +156,12 @@ def estimate_space_recovery_rates(
             if isinstance(emitter, MiniSplitHead) and isinstance(
                 producer, InverterHeatPumpProducer
             ):
+                if getattr(producer, "offline", False):
+                    uncalibrated_sources.setdefault(
+                        RecoverySourceKind.HEAT_PUMP,
+                        RecoveryRateUnavailableReason.PRODUCER_OFFLINE,
+                    )
+                    continue
                 if not producer.is_within_envelope(
                     outdoor_temp, safety_band_f=safety_band_f
                 ):
@@ -174,7 +180,12 @@ def estimate_space_recovery_rates(
                 )
                 hp_caps_by_odu[producer.id] = hp_caps_by_odu.get(producer.id, 0.0) + cap
             elif isinstance(emitter, HydronicEmitter):
-                if space.shared_boiler_role == SharedBoilerRole.SECONDARY:
+                if getattr(producer, "offline", False):
+                    uncalibrated_sources.setdefault(
+                        RecoverySourceKind.BOILER,
+                        RecoveryRateUnavailableReason.PRODUCER_OFFLINE,
+                    )
+                elif space.shared_boiler_role == SharedBoilerRole.SECONDARY:
                     uncalibrated_sources.setdefault(
                         RecoverySourceKind.BOILER,
                         RecoveryRateUnavailableReason.SHARED_BOILER_SECONDARY,
@@ -203,6 +214,12 @@ def estimate_space_recovery_rates(
                         RecoveryRateUnavailableReason.HYDRONIC_ELEMENTS_NOT_CONFIGURED,
                     )
             elif isinstance(producer, FurnaceProducer):
+                if getattr(producer, "offline", False):
+                    uncalibrated_sources.setdefault(
+                        RecoverySourceKind.FURNACE,
+                        RecoveryRateUnavailableReason.PRODUCER_OFFLINE,
+                    )
+                    continue
                 nom = getattr(producer, "nominal_btu", 0.0) or 0.0
                 afue = getattr(producer, "rated_afue", 0.80) or 0.80
                 share = max(1, furnace_space_counts.get(producer.id, 1))
@@ -294,6 +311,8 @@ def _classify_overhead_reason(space: Any, s_dir: Any, plan: Any, is_rapid: bool)
     """Classify why a space incurred dispatch comfort overhead."""
     if is_rapid:
         return f"Rapid recovery ({space.name})"
+    if s_dir and "freeze" in str(getattr(s_dir, "explanation", "") or "").lower():
+        return f"Freeze protection ({space.name})"
     if s_dir and s_dir.supplemental_active:
         return f"Capacity shortfall supplementation ({space.name})"
     if space.shared_boiler_role == SharedBoilerRole.SECONDARY:
@@ -440,7 +459,20 @@ class CostTracker:
                 dt_mass = new_mass_temp - prev_mass_temp
             self.space_mass_temps[space.id] = new_mass_temp
 
-            if cond.window_open or cond.comfort.heat_to is None:
+            s_dir = plan.space_directives.get(space.id) if plan else None
+            is_freeze_active = bool(
+                s_dir is not None
+                and s_dir.hvac_mode == HvacMode.HEAT
+                and s_dir.action == HvacAction.HEATING
+                and "freeze" in str(getattr(s_dir, "explanation", "") or "").lower()
+            )
+            effective_heat_to = (
+                cond.comfort.heat_to
+                if cond.comfort.heat_to is not None
+                else (s_dir.target_temp if is_freeze_active and s_dir else None)
+            )
+
+            if (cond.window_open and not is_freeze_active) or effective_heat_to is None:
                 self.last_heating_call_utc.pop(space.id, None)
                 continue
 
@@ -448,7 +480,6 @@ class CostTracker:
                 self.last_heating_call_utc.pop(space.id, None)
                 continue
 
-            s_dir = plan.space_directives.get(space.id) if plan else None
             if s_dir is not None and s_dir.hvac_mode in (
                 HvacMode.COOL,
                 HvacMode.OFF,
@@ -456,12 +487,12 @@ class CostTracker:
                 self.last_heating_call_utc.pop(space.id, None)
                 continue
 
-            # Classify available producers so zero-load spaces still report $0.00/hr rather than unknown
+            # Classify available online producers so zero-load spaces still report $0.00/hr rather than unknown
             space_has_hp = False
             space_has_fuel = False
             for emitter in space.emitters:
                 producer = topology.get_producer(emitter.producer_id)
-                if producer is None:
+                if producer is None or getattr(producer, "offline", False):
                     continue
                 if isinstance(producer, InverterHeatPumpProducer):
                     space_has_hp = True
@@ -475,7 +506,7 @@ class CostTracker:
             # - Accept positive physical HEATING/PREHEATING from any emitter in the space.
             # - Only trust a negative (idle/off) physical verdict when ALL active emitters
             #   (or all emitters in dry-run shadow mode) expose live hvac_action telemetry.
-            # - Otherwise fall back to plan action == HEATING and current_temp <= heat_to.
+            # - Otherwise fall back to plan action == HEATING and current_temp <= effective_heat_to.
             active_ids_check = (
                 set(s_dir.active_delivery_unit_ids)
                 if (
@@ -504,7 +535,7 @@ class CostTracker:
             plan_calling_heat = bool(
                 s_dir is not None
                 and s_dir.action == HvacAction.HEATING
-                and cond.current_temp <= cond.comfort.heat_to
+                and cond.current_temp <= effective_heat_to
             )
             if phys_calling_heat:
                 is_calling_heat = True
@@ -519,7 +550,7 @@ class CostTracker:
             # while keeping smooth steady-state plateau billing across normal thermostat off-cycles
             # and non-telemetry modulating inverters holding steady slightly above setpoint.
             within_plateau_band = (
-                cond.current_temp < cond.comfort.heat_to + overshoot_margin
+                cond.current_temp < effective_heat_to + overshoot_margin
             )
             last_call = self.last_heating_call_utc.get(space.id)
             recently_called = last_call is not None and (
@@ -547,13 +578,13 @@ class CostTracker:
                 load_btu = 0.0
             else:
                 load_btu = space.estimated_heat_loss_btu_per_hr(
-                    cond.comfort.heat_to, outdoor_temp
+                    effective_heat_to, outdoor_temp
                 )
                 # Add thermal-mass pull-up energy when actively warming toward setpoint
                 if (
                     dt_hours > 0.0
                     and dt_mass > 0.0
-                    and cond.current_temp < cond.comfort.heat_to + 1.0
+                    and cond.current_temp < effective_heat_to + 1.0
                 ):
                     load_btu += space.thermal_capacitance_btu_per_f * (
                         dt_mass / dt_hours

@@ -31,6 +31,8 @@ from hvac_crossover import (
     CoordinatorConfig,
     DualFuelCoordinator,
     FuelType,
+    HvacAction,
+    HvacMode,
     ProducerType,
     RecoveryMode,
     SpaceCondition,
@@ -46,8 +48,10 @@ from .const import (
     CONF_ELECTRIC_COST_PER_KWH,
     CONF_ELECTRIC_RATE_SENSOR,
     CONF_EVALUATION_INTERVAL_MINUTES,
+    CONF_FREEZE_PROTECTION_TEMP_F,
     CONF_GAS_COST_PER_THERM,
     CONF_GAS_RATE_SENSOR,
+    CONF_HEAT_PUMP_SAFETY_BAND_F,
     CONF_MAX_COMFORT_BOOST_F,
     CONF_OIL_COST_PER_GAL,
     CONF_OIL_RATE_SENSOR,
@@ -63,11 +67,15 @@ from .const import (
     DEFAULT_COOL_TO,
     DEFAULT_CYCLING_BAND,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
+    DEFAULT_FREEZE_PROTECTION_TEMP_F,
+    DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_HEAT_TO,
     DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_PROFILES_BASE_URL,
     DOMAIN,
     MAX_COMFORT_BOOST_LIMIT_F,
+    MAX_FREEZE_PROTECTION_TEMP_F,
+    MIN_FREEZE_PROTECTION_TEMP_F,
     PROFILE_REVALIDATE_INTERVAL_SECONDS,
     OccupancySensorKind,
     OutdoorTempSource,
@@ -540,12 +548,42 @@ class HvacFusionManager:
         self._last_profile_check = now_utc
         return changed
 
+    def _build_coordinator_config(self) -> CoordinatorConfig:
+        """Build CoordinatorConfig from current integration options."""
+        safety_band = safe_float(
+            self.conf.get(CONF_HEAT_PUMP_SAFETY_BAND_F),
+            DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+            CONF_HEAT_PUMP_SAFETY_BAND_F,
+        )
+        eff_safety = (
+            max(0.0, safety_band)
+            if safety_band is not None
+            else DEFAULT_HEAT_PUMP_SAFETY_BAND_F
+        )
+        raw_fp = safe_float(
+            self.conf.get(CONF_FREEZE_PROTECTION_TEMP_F),
+            DEFAULT_FREEZE_PROTECTION_TEMP_F,
+            CONF_FREEZE_PROTECTION_TEMP_F,
+        )
+        if raw_fp is None:
+            eff_fp: float | None = DEFAULT_FREEZE_PROTECTION_TEMP_F
+        elif raw_fp <= MIN_FREEZE_PROTECTION_TEMP_F:
+            eff_fp = None
+        else:
+            eff_fp = min(MAX_FREEZE_PROTECTION_TEMP_F, raw_fp)
+        return CoordinatorConfig(
+            heat_pump_min_temp_safety_band_f=eff_safety,
+            freeze_protection_temp_f=eff_fp,
+        )
+
     async def async_init(self) -> None:
         """Asynchronously load topology profiles and build coordinator."""
         await self._async_refresh_profiles(force=True)
         self.topology = await self.hass.async_add_executor_job(self._build_topology)
         self.tariffs = self.get_current_tariffs()
-        self.coordinator = DualFuelCoordinator(self.topology, CoordinatorConfig())
+        self.coordinator = DualFuelCoordinator(
+            self.topology, self._build_coordinator_config()
+        )
 
     def _build_topology(self) -> SystemTopology:
         """Build SystemTopology via pure-Python topology_builder and refresh emitter maps."""
@@ -757,6 +795,12 @@ class HvacFusionManager:
                 for space in self.topology.spaces
                 if (ent := self.space_entities.get(space.id)) is not None
                 and getattr(ent, "hvac_mode", None) in (HVACMode.OFF, HVACMode.COOL)
+                and not (
+                    plan is not None
+                    and (sd := plan.space_directives.get(space.id)) is not None
+                    and sd.hvac_mode == HvacMode.HEAT
+                    and sd.action == HvacAction.HEATING
+                )
             }
             for space in self.topology.spaces:
                 for emitter in space.emitters:
@@ -824,7 +868,9 @@ class HvacFusionManager:
         """Run the coordination cycle and dispatch commands to physical thermostats."""
         if await self._async_refresh_profiles(force=False):
             self.topology = await self.hass.async_add_executor_job(self._build_topology)
-            self.coordinator = DualFuelCoordinator(self.topology, CoordinatorConfig())
+            self.coordinator = DualFuelCoordinator(
+                self.topology, self._build_coordinator_config()
+            )
 
         now_utc = dt_util.utcnow()
         outdoor_temp, _source, _eid = self.resolve_outdoor_temp(

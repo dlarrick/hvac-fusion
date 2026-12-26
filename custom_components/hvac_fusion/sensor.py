@@ -239,7 +239,10 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
 
     @property
     def native_value(self) -> str:
-        """Return operational state: idle, heating, cooling, or locked_out."""
+        """Return operational state: offline, idle, heating, cooling, or locked_out."""
+        if getattr(self.producer, "offline", False):
+            return ProducerStatus.OFFLINE.value
+
         outdoor_temp = self.manager.get_outdoor_temp()
         p_type = getattr(self.producer, "producer_type", None)
 
@@ -400,6 +403,7 @@ class HvacFusionProducerSensor(HvacFusionSensorBase):
                 else str(self.producer.producer_type)
             ),
             "nominal_capacity_btu": self.producer.nominal_btu,
+            "offline": bool(getattr(self.producer, "offline", False)),
         }
 
         active_spaces: list[str] = []
