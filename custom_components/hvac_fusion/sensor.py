@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -21,10 +23,18 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
-from hvac_crossover import HvacAction, HvacMode, ProducerType
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.util import dt as dt_util
+from hvac_crossover import HvacAction, HvacMode, ProducerType, serialize_dataclass
 
-from .const import DEFAULT_HEAT_PUMP_SAFETY_BAND_F, DOMAIN, ProducerStatus
+from .const import (
+    DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
+    DOMAIN,
+    UNIT_DEGREE_DAYS_F,
+    DegreeDayKind,
+    ProducerStatus,
+    parse_finite_float,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,13 +48,103 @@ async def async_setup_entry(
     manager = hass.data[DOMAIN][entry.entry_id]
     entities: list[SensorEntity] = [
         HvacFusionEconomicCrossoverTemperatureSensor(manager),
+        HvacFusionDegreeDaysSensor(manager, DegreeDayKind.HEATING),
+        HvacFusionDegreeDaysSensor(manager, DegreeDayKind.COOLING),
     ]
     if manager.topology and manager.topology.producers:
         for producer in manager.topology.producers:
             entities.append(HvacFusionProducerSensor(manager, producer))
     if manager.topology and manager.topology.spaces:
         entities.extend(_build_cost_sensors(manager))
+        entities.extend(_build_degree_day_and_space_sensors(manager))
     async_add_entities(entities)
+
+
+def _build_degree_day_and_space_sensors(manager: Any) -> list[SensorEntity]:
+    """Build opt-in whole-house indoor DD & per-space HDD/CDD/cost sensors."""
+    entities: list[SensorEntity] = [
+        HvacFusionIndoorDegreeDaysSensor(manager, DegreeDayKind.HEATING),
+        HvacFusionIndoorDegreeDaysSensor(manager, DegreeDayKind.COOLING),
+        HvacFusionCumulativeCostMatrixSensor(
+            manager,
+            key="estimated_weather_baseline_cost",
+            name="Weather baseline cost",
+            manager_attr="cumulative_weather_baseline_cost",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        ),
+        HvacFusionCumulativeCostMatrixSensor(
+            manager,
+            key="estimated_schedule_savings",
+            name="Schedule savings",
+            manager_attr="cumulative_schedule_savings",
+            state_class=SensorStateClass.TOTAL,
+        ),
+    ]
+    for space in manager.topology.spaces:
+        space_label = space.name or space.id
+        entities.extend(
+            [
+                HvacFusionSpaceMetricSensor(
+                    manager,
+                    space_id=space.id,
+                    metric_key="indoor_hdd",
+                    name=f"{space_label} indoor HDD",
+                    store_getter=lambda m: m.degree_days.space_cumulative_indoor_hdd,
+                    unit=UNIT_DEGREE_DAYS_F,
+                    state_class=SensorStateClass.TOTAL_INCREASING,
+                    precision=2,
+                    icon="mdi:thermometer-chevron-down",
+                ),
+                HvacFusionSpaceMetricSensor(
+                    manager,
+                    space_id=space.id,
+                    metric_key="indoor_cdd",
+                    name=f"{space_label} indoor CDD",
+                    store_getter=lambda m: m.degree_days.space_cumulative_indoor_cdd,
+                    unit=UNIT_DEGREE_DAYS_F,
+                    state_class=SensorStateClass.TOTAL_INCREASING,
+                    precision=2,
+                    icon="mdi:thermometer-chevron-up",
+                ),
+                HvacFusionSpaceMetricSensor(
+                    manager,
+                    space_id=space.id,
+                    metric_key="heating_cost",
+                    name=f"{space_label} heating cost",
+                    store_getter=lambda m: m.cumulative_space_cost,
+                    unit="USD",
+                    state_class=SensorStateClass.TOTAL_INCREASING,
+                    device_class=SensorDeviceClass.MONETARY,
+                    precision=3,
+                    icon="mdi:cash-multiple",
+                ),
+                HvacFusionSpaceMetricSensor(
+                    manager,
+                    space_id=space.id,
+                    metric_key="weather_baseline_cost",
+                    name=f"{space_label} weather baseline cost",
+                    store_getter=lambda m: m.cumulative_space_weather_baseline_cost,
+                    unit="USD",
+                    state_class=SensorStateClass.TOTAL_INCREASING,
+                    device_class=SensorDeviceClass.MONETARY,
+                    precision=3,
+                    icon="mdi:thermometer-lines",
+                ),
+                HvacFusionSpaceMetricSensor(
+                    manager,
+                    space_id=space.id,
+                    metric_key="schedule_savings",
+                    name=f"{space_label} schedule savings",
+                    store_getter=lambda m: m.cumulative_space_schedule_savings,
+                    unit="USD",
+                    state_class=SensorStateClass.TOTAL,
+                    device_class=SensorDeviceClass.MONETARY,
+                    precision=3,
+                    icon="mdi:piggy-bank-outline",
+                ),
+            ]
+        )
+    return entities
 
 
 def _build_cost_sensors(manager: Any) -> list[SensorEntity]:
@@ -492,6 +592,9 @@ class HvacFusionEstimatedCostRateSensor(HvacFusionSensorBase):
             "heat_pump_baseline_cost_per_hr": est.get("heat_pump_baseline_cost_per_hr"),
             "savings_vs_fossil_fuel_per_hr": est.get("savings_vs_fossil_fuel_per_hr"),
             "savings_vs_heat_pump_per_hr": est.get("savings_vs_heat_pump_per_hr"),
+            "weather_baseline_cost_per_hr": est.get("weather_baseline_cost_per_hr"),
+            "schedule_savings_per_hr": est.get("schedule_savings_per_hr"),
+            "spaces": est.get("spaces", {}),
             "total_heat_loss_btu_per_hr": est.get("total_heat_loss_btu_per_hr"),
             "cumulative_estimated_cost": round(
                 self.manager.cumulative_estimated_cost, 3
@@ -519,12 +622,9 @@ class HvacFusionEstimatedSavingsSensor(HvacFusionSensorBase, RestoreEntity):
         last_state = await self.async_get_last_state()
         if last_state is not None:
             if last_state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE, None):
-                try:
-                    self.manager.cumulative_savings_vs_fossil_fuel = float(
-                        last_state.state
-                    )
-                except (ValueError, TypeError):
-                    pass
+                parsed_state = parse_finite_float(last_state.state)
+                if parsed_state is not None:
+                    self.manager.cumulative_savings_vs_fossil_fuel = parsed_state
             monotonic_attrs = {
                 "cumulative_estimated_cost",
                 "cumulative_optimal_heating_cost",
@@ -533,6 +633,7 @@ class HvacFusionEstimatedSavingsSensor(HvacFusionSensorBase, RestoreEntity):
                 "cumulative_heat_pump_baseline_cost",
                 "cumulative_gross_savings_vs_fossil_fuel",
                 "cumulative_gross_savings_vs_heat_pump",
+                "cumulative_weather_baseline_cost",
             }
             attr_map = {
                 "savings_vs_heat_pump_total": "cumulative_savings_vs_heat_pump",
@@ -543,20 +644,19 @@ class HvacFusionEstimatedSavingsSensor(HvacFusionSensorBase, RestoreEntity):
                 "cumulative_heat_pump_baseline_cost": "cumulative_heat_pump_baseline_cost",
                 "cumulative_gross_savings_vs_fossil_fuel": "cumulative_gross_savings_vs_fossil_fuel",
                 "cumulative_gross_savings_vs_heat_pump": "cumulative_gross_savings_vs_heat_pump",
+                "cumulative_weather_baseline_cost": "cumulative_weather_baseline_cost",
+                "cumulative_schedule_savings": "cumulative_schedule_savings",
             }
             for attr_key, mgr_attr in attr_map.items():
                 val = last_state.attributes.get(attr_key)
-                if val is not None:
-                    try:
-                        restored = float(val)
-                        current = float(getattr(self.manager, mgr_attr, 0.0))
-                        if mgr_attr in monotonic_attrs:
-                            merged = max(current, max(0.0, restored))
-                        else:
-                            merged = current if current != 0.0 else restored
-                        setattr(self.manager, mgr_attr, merged)
-                    except (ValueError, TypeError):
-                        pass
+                restored = parse_finite_float(val)
+                if restored is not None:
+                    current = float(getattr(self.manager, mgr_attr, 0.0))
+                    if mgr_attr in monotonic_attrs:
+                        merged = max(current, max(0.0, restored))
+                    else:
+                        merged = current if current != 0.0 else restored
+                    setattr(self.manager, mgr_attr, merged)
         await super().async_added_to_hass()
 
     @property
@@ -605,6 +705,12 @@ class HvacFusionEstimatedSavingsSensor(HvacFusionSensorBase, RestoreEntity):
                     getattr(self.manager, "cumulative_gross_savings_vs_heat_pump", 0.0)
                 ),
                 3,
+            ),
+            "cumulative_weather_baseline_cost": round(
+                float(getattr(self.manager, "cumulative_weather_baseline_cost", 0.0)), 3
+            ),
+            "cumulative_schedule_savings": round(
+                float(getattr(self.manager, "cumulative_schedule_savings", 0.0)), 3
             ),
             "note": "Estimate based on space envelope heat-loss model and equipment profiles",
         }
@@ -684,3 +790,385 @@ class HvacFusionRateMatrixSensor(HvacFusionSensorBase):
     def native_value(self) -> float | None:
         """Return hourly USD/h rate from manager cost estimates."""
         return self.manager.cost_estimates.get(self._estimate_key)
+
+
+@dataclass
+class DegreeDaysExtraStoredData(ExtraStoredData):
+    """Persisted HDD or CDD cumulative, daily, and per-space accumulators."""
+
+    cumulative: float
+    today: float
+    yesterday: float
+    local_date: str | None
+    indoor_cumulative: float
+    indoor_today: float
+    space_cumulative: dict[str, float]
+    space_today: dict[str, float]
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return JSON-serializable dict for RestoreEntity extra data."""
+        return serialize_dataclass(self)
+
+
+def _merge_monotonic_map(
+    target: dict[str, float],
+    raw: Any,
+    valid_space_ids: set[str] | None = None,
+) -> None:
+    """Merge restored non-negative float values into a per-space mapping monotonically."""
+    if not isinstance(raw, dict):
+        return
+    for s_id, val in raw.items():
+        key = str(s_id)
+        if valid_space_ids is not None and key not in valid_space_ids:
+            continue
+        parsed = parse_finite_float(val)
+        if parsed is not None:
+            target[key] = max(target.get(key, 0.0), max(0.0, parsed))
+
+
+class HvacFusionDegreeDaysSensor(HvacFusionSensorBase, RestoreEntity):
+    """Cumulative Heating or Cooling Degree Days sensor (enabled by default)."""
+
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_native_unit_of_measurement = UNIT_DEGREE_DAYS_F
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, manager: Any, kind: DegreeDayKind) -> None:
+        """Initialize HDD or CDD sensor."""
+        super().__init__(manager)
+        self._kind = kind
+        if kind == DegreeDayKind.HEATING:
+            key = "heating_degree_days"
+            self._attr_name = "Heating degree days"
+            self._attr_icon = "mdi:thermometer-chevron-down"
+        else:
+            key = "cooling_degree_days"
+            self._attr_name = "Cooling degree days"
+            self._attr_icon = "mdi:thermometer-chevron-up"
+        self._attr_translation_key = key
+        self._attr_unique_id = f"{self._coord_id}_{key}"
+
+    @property
+    def _is_heating(self) -> bool:
+        return self._kind == DegreeDayKind.HEATING
+
+    async def async_added_to_hass(self) -> None:
+        """Restore cumulative, daily, and per-space degree-day totals across restarts."""
+        tracker = self.manager.degree_days
+        cum_attr = "cumulative_hdd" if self._is_heating else "cumulative_cdd"
+        today_attr = "today_hdd" if self._is_heating else "today_cdd"
+        yest_attr = "yesterday_hdd" if self._is_heating else "yesterday_cdd"
+        in_cum_attr = (
+            "cumulative_indoor_hdd" if self._is_heating else "cumulative_indoor_cdd"
+        )
+        in_today_attr = "today_indoor_hdd" if self._is_heating else "today_indoor_cdd"
+        space_cum = (
+            tracker.space_cumulative_indoor_hdd
+            if self._is_heating
+            else tracker.space_cumulative_indoor_cdd
+        )
+        space_today = (
+            tracker.space_today_indoor_hdd
+            if self._is_heating
+            else tracker.space_today_indoor_cdd
+        )
+
+        topo = getattr(self.manager, "topology", None)
+        valid_space_ids = (
+            {sp.id for sp in topo.spaces}
+            if topo is not None and getattr(topo, "spaces", None)
+            else None
+        )
+        # Anchor daily restore to today's local date so stale restarts never publish
+        # multi-day-old `today`/`yesterday` values or poison the sibling HDD/CDD sensor.
+        ref_date = tracker.local_date or dt_util.as_local(dt_util.utcnow()).date()
+        tracker.local_date = ref_date
+
+        extra = await self.async_get_last_extra_data()
+        restored_cum_from_extra = False
+        if extra and hasattr(extra, "as_dict"):
+            data = extra.as_dict()
+            if isinstance(data, dict):
+                saved_cum = parse_finite_float(data.get("cumulative"))
+                if saved_cum is not None:
+                    restored_cum_from_extra = True
+                    setattr(
+                        tracker,
+                        cum_attr,
+                        max(
+                            float(getattr(tracker, cum_attr, 0.0)), max(0.0, saved_cum)
+                        ),
+                    )
+                saved_in_cum = parse_finite_float(data.get("indoor_cumulative"))
+                if saved_in_cum is not None:
+                    setattr(
+                        tracker,
+                        in_cum_attr,
+                        max(
+                            float(getattr(tracker, in_cum_attr, 0.0)),
+                            max(0.0, saved_in_cum),
+                        ),
+                    )
+                _merge_monotonic_map(
+                    space_cum, data.get("space_cumulative"), valid_space_ids
+                )
+
+                saved_date: date | None = None
+                raw_date = data.get("local_date")
+                if isinstance(raw_date, str) and raw_date:
+                    try:
+                        saved_date = date.fromisoformat(raw_date)
+                    except ValueError:
+                        saved_date = None
+
+                saved_today = max(0.0, parse_finite_float(data.get("today")) or 0.0)
+                saved_yest = max(0.0, parse_finite_float(data.get("yesterday")) or 0.0)
+                saved_in_today = max(
+                    0.0, parse_finite_float(data.get("indoor_today")) or 0.0
+                )
+
+                if saved_date is not None:
+                    if ref_date == saved_date:
+                        setattr(
+                            tracker,
+                            today_attr,
+                            max(float(getattr(tracker, today_attr, 0.0)), saved_today),
+                        )
+                        setattr(
+                            tracker,
+                            yest_attr,
+                            max(float(getattr(tracker, yest_attr, 0.0)), saved_yest),
+                        )
+                        setattr(
+                            tracker,
+                            in_today_attr,
+                            max(
+                                float(getattr(tracker, in_today_attr, 0.0)),
+                                saved_in_today,
+                            ),
+                        )
+                        _merge_monotonic_map(
+                            space_today, data.get("space_today"), valid_space_ids
+                        )
+                    elif (ref_date - saved_date).days == 1:
+                        setattr(
+                            tracker,
+                            yest_attr,
+                            max(float(getattr(tracker, yest_attr, 0.0)), saved_today),
+                        )
+
+        if not restored_cum_from_extra:
+            last_state = await self.async_get_last_state()
+            if last_state is not None and last_state.state not in (
+                STATE_UNKNOWN,
+                STATE_UNAVAILABLE,
+                None,
+            ):
+                saved_cum = parse_finite_float(last_state.state)
+                if saved_cum is not None:
+                    setattr(
+                        tracker,
+                        cum_attr,
+                        max(
+                            float(getattr(tracker, cum_attr, 0.0)), max(0.0, saved_cum)
+                        ),
+                    )
+
+        await super().async_added_to_hass()
+
+    @property
+    def extra_restore_state_data(self) -> DegreeDaysExtraStoredData:
+        """Persist cumulative, daily, and per-space degree-day accumulators."""
+        tracker = self.manager.degree_days
+        if self._is_heating:
+            return DegreeDaysExtraStoredData(
+                cumulative=tracker.cumulative_hdd,
+                today=tracker.today_hdd,
+                yesterday=tracker.yesterday_hdd,
+                local_date=(
+                    tracker.local_date.isoformat() if tracker.local_date else None
+                ),
+                indoor_cumulative=tracker.cumulative_indoor_hdd,
+                indoor_today=tracker.today_indoor_hdd,
+                space_cumulative=dict(tracker.space_cumulative_indoor_hdd),
+                space_today=dict(tracker.space_today_indoor_hdd),
+            )
+        return DegreeDaysExtraStoredData(
+            cumulative=tracker.cumulative_cdd,
+            today=tracker.today_cdd,
+            yesterday=tracker.yesterday_cdd,
+            local_date=tracker.local_date.isoformat() if tracker.local_date else None,
+            indoor_cumulative=tracker.cumulative_indoor_cdd,
+            indoor_today=tracker.today_indoor_cdd,
+            space_cumulative=dict(tracker.space_cumulative_indoor_cdd),
+            space_today=dict(tracker.space_today_indoor_cdd),
+        )
+
+    @property
+    def native_value(self) -> float:
+        """Return cumulative HDD or CDD in °F·d."""
+        tracker = self.manager.degree_days
+        val = tracker.cumulative_hdd if self._is_heating else tracker.cumulative_cdd
+        return round(max(0.0, float(val)), 2)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return base temp, today/yesterday totals, rate, and indoor breakdown."""
+        tracker = self.manager.degree_days
+        if self._is_heating:
+            spaces = {
+                s_id: {
+                    "indoor_hdd": round(
+                        tracker.space_cumulative_indoor_hdd.get(s_id, 0.0), 2
+                    ),
+                    "today_indoor_hdd": round(
+                        tracker.space_today_indoor_hdd.get(s_id, 0.0), 2
+                    ),
+                }
+                for s_id in sorted(tracker.space_cumulative_indoor_hdd)
+            }
+            return {
+                "base_temp_f": tracker.hdd_base_temp_f,
+                "today": round(tracker.today_hdd, 2),
+                "yesterday": round(tracker.yesterday_hdd, 2),
+                "current_rate_per_day": tracker.current_hdd_rate_per_day,
+                "indoor_hdd": round(tracker.cumulative_indoor_hdd, 2),
+                "today_indoor_hdd": round(tracker.today_indoor_hdd, 2),
+                "spaces": spaces,
+            }
+        spaces = {
+            s_id: {
+                "indoor_cdd": round(
+                    tracker.space_cumulative_indoor_cdd.get(s_id, 0.0), 2
+                ),
+                "today_indoor_cdd": round(
+                    tracker.space_today_indoor_cdd.get(s_id, 0.0), 2
+                ),
+            }
+            for s_id in sorted(tracker.space_cumulative_indoor_cdd)
+        }
+        return {
+            "base_temp_f": tracker.cdd_base_temp_f,
+            "today": round(tracker.today_cdd, 2),
+            "yesterday": round(tracker.yesterday_cdd, 2),
+            "current_rate_per_day": tracker.current_cdd_rate_per_day,
+            "indoor_cdd": round(tracker.cumulative_indoor_cdd, 2),
+            "today_indoor_cdd": round(tracker.today_indoor_cdd, 2),
+            "spaces": spaces,
+        }
+
+
+class HvacFusionIndoorDegreeDaysSensor(HvacFusionSensorBase, RestoreEntity):
+    """Opt-in whole-house UA-weighted measured indoor HDD or CDD sensor."""
+
+    _attr_entity_registry_enabled_default = False
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_native_unit_of_measurement = UNIT_DEGREE_DAYS_F
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, manager: Any, kind: DegreeDayKind) -> None:
+        """Initialize whole-house indoor HDD or CDD sensor."""
+        super().__init__(manager)
+        self._kind = kind
+        if kind == DegreeDayKind.HEATING:
+            key = "indoor_heating_degree_days"
+            self._attr_name = "Indoor HDD"
+            self._attr_icon = "mdi:thermometer-chevron-down"
+        else:
+            key = "indoor_cooling_degree_days"
+            self._attr_name = "Indoor CDD"
+            self._attr_icon = "mdi:thermometer-chevron-up"
+        self._attr_translation_key = key
+        self._attr_unique_id = f"{self._coord_id}_{key}"
+
+    @property
+    def _tracker_attr(self) -> str:
+        return (
+            "cumulative_indoor_hdd"
+            if self._kind == DegreeDayKind.HEATING
+            else "cumulative_indoor_cdd"
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Restore cumulative whole-house indoor degree-days monotonically."""
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state not in (
+            STATE_UNKNOWN,
+            STATE_UNAVAILABLE,
+            None,
+        ):
+            restored = parse_finite_float(last_state.state)
+            if restored is not None:
+                tracker = self.manager.degree_days
+                current = float(getattr(tracker, self._tracker_attr, 0.0))
+                setattr(tracker, self._tracker_attr, max(current, max(0.0, restored)))
+        await super().async_added_to_hass()
+
+    @property
+    def native_value(self) -> float:
+        """Return cumulative whole-house UA-weighted indoor HDD or CDD."""
+        tracker = self.manager.degree_days
+        return round(max(0.0, float(getattr(tracker, self._tracker_attr, 0.0))), 2)
+
+
+class HvacFusionSpaceMetricSensor(HvacFusionSensorBase, RestoreEntity):
+    """Opt-in per-space cumulative degree-day or heating cost/savings sensor."""
+
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(
+        self,
+        manager: Any,
+        *,
+        space_id: str,
+        metric_key: str,
+        name: str,
+        store_getter: Any,
+        unit: str,
+        state_class: SensorStateClass,
+        precision: int,
+        device_class: SensorDeviceClass | None = None,
+        icon: str | None = None,
+    ) -> None:
+        """Initialize opt-in per-space cumulative metric sensor."""
+        super().__init__(manager)
+        self._space_id = space_id
+        self._store_getter = store_getter
+        self._precision = precision
+        self._attr_unique_id = f"{self._coord_id}_{space_id}_{metric_key}"
+        self._attr_name = name
+        self._attr_native_unit_of_measurement = unit
+        self._attr_state_class = state_class
+        self._attr_suggested_display_precision = precision
+        if device_class is not None:
+            self._attr_device_class = device_class
+        if icon is not None:
+            self._attr_icon = icon
+
+    async def async_added_to_hass(self) -> None:
+        """Restore per-space cumulative total before writing initial state."""
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state not in (
+            STATE_UNKNOWN,
+            STATE_UNAVAILABLE,
+            None,
+        ):
+            restored = parse_finite_float(last_state.state)
+            if restored is not None:
+                store = self._store_getter(self.manager)
+                current = float(store.get(self._space_id, 0.0))
+                if self._attr_state_class == SensorStateClass.TOTAL_INCREASING:
+                    store[self._space_id] = max(current, max(0.0, restored))
+                else:
+                    store[self._space_id] = current if current != 0.0 else restored
+        await super().async_added_to_hass()
+
+    @property
+    def native_value(self) -> float:
+        """Return cumulative per-space value."""
+        store = self._store_getter(self.manager)
+        val = float(store.get(self._space_id, 0.0))
+        if self._attr_state_class == SensorStateClass.TOTAL_INCREASING:
+            val = max(0.0, val)
+        return round(val, self._precision)

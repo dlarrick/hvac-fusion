@@ -117,6 +117,7 @@ async def async_get_config_entry_diagnostics(
             "configured_entities": manager.outdoor_temperature_entities,
         },
         "cost_estimates": dict(manager.cost_estimates),
+        "degree_days": manager.degree_days_summary,
         "emitter_compensation": dict(getattr(manager, "_emitter_compensation", {})),
         "modeled_recovery_rates": live["modeled_recovery_rates"],
         "plan_diagnostics": live["plan_diag"],

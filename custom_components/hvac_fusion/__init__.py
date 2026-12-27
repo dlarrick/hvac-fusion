@@ -43,6 +43,7 @@ from hvac_crossover import (
 
 from .boiler_tracker import BoilerCallTracker
 from .const import (
+    CONF_CDD_BASE_TEMP_F,
     CONF_CONTROL_ENABLED,
     CONF_CYCLING_BAND,
     CONF_ELECTRIC_COST_PER_KWH,
@@ -51,6 +52,7 @@ from .const import (
     CONF_FREEZE_PROTECTION_TEMP_F,
     CONF_GAS_COST_PER_THERM,
     CONF_GAS_RATE_SENSOR,
+    CONF_HDD_BASE_TEMP_F,
     CONF_HEAT_PUMP_SAFETY_BAND_F,
     CONF_MAX_COMFORT_BOOST_F,
     CONF_OIL_COST_PER_GAL,
@@ -64,23 +66,29 @@ from .const import (
     CONF_SPACES,
     CONF_TARIFFS,
     CONF_WINDOW_SENSOR,
+    DEFAULT_CDD_BASE_TEMP_F,
     DEFAULT_COOL_TO,
     DEFAULT_CYCLING_BAND,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
     DEFAULT_FREEZE_PROTECTION_TEMP_F,
+    DEFAULT_HDD_BASE_TEMP_F,
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_HEAT_TO,
     DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_PROFILES_BASE_URL,
     DOMAIN,
+    MAX_CDD_BASE_TEMP_F,
     MAX_COMFORT_BOOST_LIMIT_F,
     MAX_FREEZE_PROTECTION_TEMP_F,
+    MAX_HDD_BASE_TEMP_F,
+    MIN_CDD_BASE_TEMP_F,
     MIN_FREEZE_PROTECTION_TEMP_F,
+    MIN_HDD_BASE_TEMP_F,
     PROFILE_REVALIDATE_INTERVAL_SECONDS,
     OccupancySensorKind,
     OutdoorTempSource,
 )
-from .cost_tracker import CostTracker, estimate_emitter_capacity_btu
+from .cost_tracker import CostTracker, DegreeDayTracker, estimate_emitter_capacity_btu
 from .dispatcher import async_dispatch_subsidiary_commands
 from .profile_store import async_ensure_profiles, resolve_profile_path
 from .sensor_runtime import _UNSET, SpaceAndOutdoorSensorRuntime
@@ -147,9 +155,33 @@ class HvacFusionManager:
         self._dynamic_schedule_unsubs: dict[str, Any] = {}
         self._last_profile_check: datetime | None = None
 
+        raw_hdd_base = safe_float(
+            conf.get(CONF_HDD_BASE_TEMP_F),
+            DEFAULT_HDD_BASE_TEMP_F,
+            CONF_HDD_BASE_TEMP_F,
+        )
+        self.hdd_base_temp_f: float = (
+            max(MIN_HDD_BASE_TEMP_F, min(MAX_HDD_BASE_TEMP_F, raw_hdd_base))
+            if raw_hdd_base is not None and math.isfinite(raw_hdd_base)
+            else DEFAULT_HDD_BASE_TEMP_F
+        )
+        raw_cdd_base = safe_float(
+            conf.get(CONF_CDD_BASE_TEMP_F),
+            DEFAULT_CDD_BASE_TEMP_F,
+            CONF_CDD_BASE_TEMP_F,
+        )
+        self.cdd_base_temp_f: float = (
+            max(MIN_CDD_BASE_TEMP_F, min(MAX_CDD_BASE_TEMP_F, raw_cdd_base))
+            if raw_cdd_base is not None and math.isfinite(raw_cdd_base)
+            else DEFAULT_CDD_BASE_TEMP_F
+        )
         # Composed subsystem engines
         self._boiler_tracker = BoilerCallTracker(hass)
         self._cost_tracker = CostTracker()
+        self._degree_day_tracker = DegreeDayTracker(
+            hdd_base_temp_f=self.hdd_base_temp_f,
+            cdd_base_temp_f=self.cdd_base_temp_f,
+        )
         self._sensor_runtime = SpaceAndOutdoorSensorRuntime(
             hass,
             conf,
@@ -302,6 +334,44 @@ class HvacFusionManager:
     @cumulative_gross_savings_vs_heat_pump.setter
     def cumulative_gross_savings_vs_heat_pump(self, value: float) -> None:
         self._cost_tracker.cumulative_gross_savings_vs_heat_pump = value
+
+    @property
+    def cumulative_weather_baseline_cost(self) -> float:
+        return self._cost_tracker.cumulative_weather_baseline_cost
+
+    @cumulative_weather_baseline_cost.setter
+    def cumulative_weather_baseline_cost(self, value: float) -> None:
+        self._cost_tracker.cumulative_weather_baseline_cost = value
+
+    @property
+    def cumulative_schedule_savings(self) -> float:
+        return self._cost_tracker.cumulative_schedule_savings
+
+    @cumulative_schedule_savings.setter
+    def cumulative_schedule_savings(self, value: float) -> None:
+        self._cost_tracker.cumulative_schedule_savings = value
+
+    @property
+    def cumulative_space_cost(self) -> dict[str, float]:
+        return self._cost_tracker.cumulative_space_cost
+
+    @property
+    def cumulative_space_weather_baseline_cost(self) -> dict[str, float]:
+        return self._cost_tracker.cumulative_space_weather_baseline_cost
+
+    @property
+    def cumulative_space_schedule_savings(self) -> dict[str, float]:
+        return self._cost_tracker.cumulative_space_schedule_savings
+
+    @property
+    def degree_days(self) -> DegreeDayTracker:
+        """Pure-Python continuous HDD/CDD tracker."""
+        return self._degree_day_tracker
+
+    @property
+    def degree_days_summary(self) -> dict[str, Any]:
+        """Return JSON-serializable HDD/CDD summary for diagnostics & MCP."""
+        return self._degree_day_tracker.to_summary_dict()
 
     @property
     def _last_cost_eval_utc(self) -> datetime | None:
@@ -830,6 +900,8 @@ class HvacFusionManager:
             space_disabled_for_heating=space_disabled_for_heating,
             emitter_heating_telemetry=emitter_heating_telemetry,
             physical_temps=physical_temps,
+            tariffs=self.tariffs,
+            hdd_base_temp_f=self.hdd_base_temp_f,
         )
 
     def _get_boiler_call_minutes(self, now_utc: datetime) -> dict[str, float]:
@@ -921,6 +993,16 @@ class HvacFusionManager:
                 ),
             )
 
+        self._degree_day_tracker.update(
+            outdoor_temp=outdoor_temp,
+            now_utc=now_utc,
+            local_day=dt_util.as_local(now_utc).date(),
+            topology=self.topology,
+            physical_temps=physical_temps,
+            hdd_base_temp_f=self.hdd_base_temp_f,
+            cdd_base_temp_f=self.cdd_base_temp_f,
+        )
+
         snapshot = SystemSnapshot(
             outdoor_temp=outdoor_temp,
             tariffs=self.tariffs,
@@ -936,6 +1018,9 @@ class HvacFusionManager:
                 "Cannot evaluate crossover plan due to missing or zero tariffs: %s",
                 err,
             )
+            for sensor in self.sensor_entities:
+                if getattr(sensor, "hass", None) is not None:
+                    sensor.async_write_ha_state()
             return
 
         self._update_boiler_call_timers(plan, now_utc, phys_telemetry, outdoor_temp)
