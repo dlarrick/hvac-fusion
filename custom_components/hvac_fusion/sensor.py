@@ -55,65 +55,65 @@ def _build_cost_sensors(manager: Any) -> list[SensorEntity]:
         HvacFusionCumulativeCostMatrixSensor(
             manager,
             key="estimated_savings_vs_heat_pump",
-            name="Estimated savings vs heat pump",
+            name="Savings vs HP",
             manager_attr="cumulative_savings_vs_heat_pump",
         ),
         HvacFusionCumulativeCostMatrixSensor(
             manager,
             key="estimated_heating_cost",
-            name="Estimated heating cost",
+            name="Heating cost",
             manager_attr="cumulative_estimated_cost",
         ),
         HvacFusionCumulativeCostMatrixSensor(
             manager,
             key="estimated_fossil_fuel_baseline_cost",
-            name="Estimated fossil fuel baseline cost",
+            name="Fossil baseline",
             manager_attr="cumulative_fossil_fuel_baseline_cost",
         ),
         HvacFusionCumulativeCostMatrixSensor(
             manager,
             key="estimated_heat_pump_baseline_cost",
-            name="Estimated heat pump baseline cost",
+            name="HP baseline",
             manager_attr="cumulative_heat_pump_baseline_cost",
         ),
         HvacFusionCumulativeCostMatrixSensor(
             manager,
             key="estimated_optimal_heating_cost",
-            name="Estimated optimal heating cost",
+            name="Optimal cost",
             manager_attr="cumulative_optimal_heating_cost",
             state_class=SensorStateClass.TOTAL_INCREASING,
         ),
         HvacFusionCumulativeCostMatrixSensor(
             manager,
             key="estimated_comfort_overhead_cost",
-            name="Estimated comfort overhead cost",
+            name="Comfort overhead",
             manager_attr="cumulative_comfort_overhead_cost",
             state_class=SensorStateClass.TOTAL_INCREASING,
         ),
         HvacFusionCumulativeCostMatrixSensor(
             manager,
             key="estimated_positive_savings_vs_fossil_fuel",
-            name="Estimated positive savings vs fossil fuel",
+            name="Saved vs fossil",
             manager_attr="cumulative_gross_savings_vs_fossil_fuel",
             state_class=SensorStateClass.TOTAL_INCREASING,
         ),
         HvacFusionCumulativeCostMatrixSensor(
             manager,
             key="estimated_positive_savings_vs_heat_pump",
-            name="Estimated positive savings vs heat pump",
+            name="Saved vs HP",
             manager_attr="cumulative_gross_savings_vs_heat_pump",
             state_class=SensorStateClass.TOTAL_INCREASING,
         ),
         HvacFusionRateMatrixSensor(
             manager,
             key="estimated_fossil_fuel_baseline_cost_rate",
-            name="Estimated fossil fuel baseline cost rate",
+            name="Fossil baseline rate",
             estimate_key="fossil_fuel_baseline_cost_per_hr",
         ),
         HvacFusionRateMatrixSensor(
             manager,
             key="estimated_heat_pump_baseline_cost_rate",
-            name="Estimated heat pump baseline cost rate",
+            name="HP baseline rate",
             estimate_key="heat_pump_baseline_cost_per_hr",
         ),
     ]
@@ -138,6 +138,13 @@ class HvacFusionSensorBase(SensorEntity):
             manufacturer="HVAC Fusion",
             model="Dual Fuel Coordinator",
         )
+
+    @property
+    def suggested_object_id(self) -> str | None:
+        """Keep stable entity_id slug independent of concise display names."""
+        if self.translation_key:
+            return self.translation_key
+        return super().suggested_object_id
 
     async def async_added_to_hass(self) -> None:
         """Register with coordinator manager when added."""
@@ -463,7 +470,7 @@ class HvacFusionEstimatedCostRateSensor(HvacFusionSensorBase):
         """Initialize sensor."""
         super().__init__(manager)
         self._attr_unique_id = f"{self._coord_id}_estimated_heating_cost_rate"
-        self._attr_name = "Estimated heating cost rate"
+        self._attr_name = "Heating cost rate"
 
     @property
     def native_value(self) -> float | None:
@@ -505,7 +512,7 @@ class HvacFusionEstimatedSavingsSensor(HvacFusionSensorBase, RestoreEntity):
         """Initialize sensor."""
         super().__init__(manager)
         self._attr_unique_id = f"{self._coord_id}_estimated_savings_vs_fossil_fuel"
-        self._attr_name = "Estimated savings vs fossil fuel"
+        self._attr_name = "Savings vs fossil"
 
     async def async_added_to_hass(self) -> None:
         """Restore cumulative savings and baseline totals across restarts."""

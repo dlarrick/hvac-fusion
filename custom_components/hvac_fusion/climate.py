@@ -37,6 +37,7 @@ from hvac_crossover import (
     ComfortRange,
     Diagnostics,
     HvacAction,
+    ProducerType,
     RecoveryMode,
     SpaceCondition,
     SpaceDirective,
@@ -56,6 +57,7 @@ from .const import (
     DOMAIN,
     MAX_COMFORT_BOOST_LIMIT_F,
     PRESET_MANUAL,
+    ActiveSourceType,
     ComfortBoostFeeling,
     EmitterConfigType,
     as_utc,
@@ -192,6 +194,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         self._active_delivery_units: list[str] = []
         self._active_producer: str | None = None
         self._active_producers: list[str] = []
+        self._active_source_type: ActiveSourceType | None = None
         self._plan_explanation: str | None = None
 
     async def async_added_to_hass(self) -> None:
@@ -653,6 +656,11 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             "overshoot_standby_emitters": overshoot_standby_emitters,
             "active_producer": self._active_producer,
             "active_producers": self._active_producers,
+            "active_source_type": (
+                self._active_source_type.value
+                if self._active_source_type is not None
+                else None
+            ),
             "economic_crossover_temp": space_xover,
             "hp_load_fraction": space_hp_load_fraction,
             "physical_temperature": (
@@ -802,6 +810,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             self._active_delivery_units = []
             self._active_producer = None
             self._active_producers = []
+            self._active_source_type = None
             self._supplemental_active = False
             return
 
@@ -835,6 +844,34 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         self._active_producer = (
             ", ".join(active_producers) if active_producers else None
         )
+        has_hp = False
+        has_fossil = False
+        if topology and active_producers:
+            producers_by_id = {p.id: p for p in getattr(topology, "producers", [])}
+            for p_id in active_producers:
+                producer = producers_by_id.get(p_id)
+                p_type = (
+                    getattr(producer, "producer_type", None)
+                    if producer is not None
+                    else None
+                )
+                if p_type == ProducerType.INVERTER_HEAT_PUMP:
+                    has_hp = True
+                elif p_type in (
+                    ProducerType.MODULATING_BOILER,
+                    ProducerType.ATMOSPHERIC_BOILER,
+                    ProducerType.STEAM_BOILER,
+                    ProducerType.FURNACE,
+                ):
+                    has_fossil = True
+        if has_hp and has_fossil:
+            self._active_source_type = ActiveSourceType.HYBRID
+        elif has_hp:
+            self._active_source_type = ActiveSourceType.HEAT_PUMP
+        elif has_fossil:
+            self._active_source_type = ActiveSourceType.FOSSIL
+        else:
+            self._active_source_type = None
         self._supplemental_active = bool(
             getattr(directive, "supplemental_active", False)
         )

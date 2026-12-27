@@ -27,6 +27,10 @@ const AVAILABLE_STATUS_DIAGNOSTICS: ReadonlyArray<{ key: string; label: string }
   { key: 'window_open', label: 'Window / Door Interlock (Open vs Closed)' },
   { key: 'active_delivery_units', label: 'Active Delivery Units (Indoor heads / hydronic loops)' },
   { key: 'cycling_emitters', label: 'Cycling Emitters (Emitters clamped by limit hysteresis)' },
+  {
+    key: 'overshoot_standby_emitters',
+    label: 'Overshoot Standby Emitters (Mini-split heads paused for heating overshoot)'
+  },
   { key: 'in_recovery', label: 'Setback Recovery State' }
 ];
 

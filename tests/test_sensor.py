@@ -1988,3 +1988,210 @@ async def test_freeze_protection_and_producer_offline_end_to_end(
     await mgr_off.async_evaluate()
     assert service_calls == []
     assert space_ent_off.hvac_action == HVACAction.OFF
+
+
+@pytest.mark.asyncio
+async def test_space_active_source_type_from_topology_producer_types(
+    hass: HomeAssistant,
+) -> None:
+    """active_source_type derives heat_pump/fossil/hybrid strictly from topology producer types."""
+    from types import SimpleNamespace
+
+    from hvac_crossover import HvacAction, HvacMode, ProducerType, SpaceDirective
+
+    from custom_components.hvac_fusion.climate import HvacFusionSpaceClimate
+    from custom_components.hvac_fusion.const import ActiveSourceType
+
+    # Use non-descriptive producer IDs to prove zero string-guessing
+    topology = SimpleNamespace(
+        producers=[
+            SimpleNamespace(
+                id="alpha_unit", producer_type=ProducerType.INVERTER_HEAT_PUMP
+            ),
+            SimpleNamespace(
+                id="beta_unit", producer_type=ProducerType.MODULATING_BOILER
+            ),
+            SimpleNamespace(id="gamma_unit", producer_type=ProducerType.FURNACE),
+        ],
+        spaces=[
+            SimpleNamespace(
+                id="den",
+                emitters=[
+                    SimpleNamespace(id="den_alpha_0", producer_id="alpha_unit"),
+                    SimpleNamespace(id="den_beta_0", producer_id="beta_unit"),
+                    SimpleNamespace(id="den_gamma_0", producer_id="gamma_unit"),
+                ],
+            )
+        ],
+    )
+    mgr = MagicMock()
+    mgr.hass = hass
+    mgr.topology = topology
+    mgr.last_plan = None
+    mgr.get_space_temp_synthesis = MagicMock(return_value=None)
+    mgr.get_space_current_temp = MagicMock(return_value=68.0)
+    mgr.get_space_window_open = MagicMock(return_value=False)
+    mgr.is_schedule_locked = MagicMock(return_value=False)
+
+    space_ent = HvacFusionSpaceClimate(
+        mgr,
+        {
+            CONF_ID: "den",
+            CONF_NAME: "Den",
+            CONF_EMITTERS: [
+                {"type": "mini_split", "producer_id": "alpha_unit"},
+                {"type": "hydronic", "producer_id": "beta_unit"},
+            ],
+        },
+    )
+
+    # Initial / idle
+    assert space_ent.extra_state_attributes["active_source_type"] is None
+
+    # Heat pump only
+    space_ent.update_from_directive(
+        SpaceDirective(
+            space_id="den",
+            hvac_mode=HvacMode.HEAT,
+            target_temp=70.0,
+            action=HvacAction.HEATING,
+            active_producer_id="alpha_unit",
+            active_delivery_unit_ids=["den_alpha_0"],
+        ),
+        None,
+    )
+    assert (
+        space_ent.extra_state_attributes["active_source_type"]
+        == ActiveSourceType.HEAT_PUMP.value
+    )
+
+    # Boiler (fossil) only
+    space_ent.update_from_directive(
+        SpaceDirective(
+            space_id="den",
+            hvac_mode=HvacMode.HEAT,
+            target_temp=70.0,
+            action=HvacAction.HEATING,
+            active_producer_id="beta_unit",
+            active_delivery_unit_ids=["den_beta_0"],
+        ),
+        None,
+    )
+    assert (
+        space_ent.extra_state_attributes["active_source_type"]
+        == ActiveSourceType.FOSSIL.value
+    )
+
+    # Furnace (fossil) only
+    space_ent.update_from_directive(
+        SpaceDirective(
+            space_id="den",
+            hvac_mode=HvacMode.HEAT,
+            target_temp=70.0,
+            action=HvacAction.HEATING,
+            active_producer_id="gamma_unit",
+            active_delivery_unit_ids=["den_gamma_0"],
+        ),
+        None,
+    )
+    assert (
+        space_ent.extra_state_attributes["active_source_type"]
+        == ActiveSourceType.FOSSIL.value
+    )
+
+    # Heat pump + Boiler -> hybrid
+    space_ent.update_from_directive(
+        SpaceDirective(
+            space_id="den",
+            hvac_mode=HvacMode.HEAT,
+            target_temp=70.0,
+            action=HvacAction.HEATING,
+            active_producer_id="alpha_unit",
+            active_delivery_unit_ids=["den_alpha_0", "den_beta_0"],
+        ),
+        None,
+    )
+    assert (
+        space_ent.extra_state_attributes["active_source_type"]
+        == ActiveSourceType.HYBRID.value
+    )
+
+    # Cleared on None directive
+    space_ent.update_from_directive(None, None)
+    assert space_ent.extra_state_attributes["active_source_type"] is None
+
+
+@pytest.mark.asyncio
+async def test_shortened_cost_sensor_names_preserve_stable_entity_ids(
+    hass: HomeAssistant,
+) -> None:
+    """Shortened cost/savings sensor display names keep stable estimated_* entity_ids."""
+    hass.states.async_set("sensor.outdoor_temp", "32.0")
+    hass.states.async_set("sensor.living_room_temp", "68.0")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="HVAC Fusion",
+        data={
+            "name": "HVAC Fusion",
+            "outdoor_temperature_entity": "sensor.outdoor_temp",
+            "control_enabled": False,
+            "producers": {
+                "hp": {
+                    "name": "Heat Pump",
+                    "type": "heat_pump",
+                    "profile": "generic/cold_climate_heat_pump.json",
+                },
+                "boiler": {
+                    "name": "Boiler",
+                    "type": "boiler",
+                    "profile": "generic/modulating_condensing_boiler.json",
+                },
+            },
+            "spaces": [
+                {
+                    "id": "living_room",
+                    "name": "Living Room",
+                    "temp_sensor": "sensor.living_room_temp",
+                    "floor_area_sqft": 400,
+                    "emitters": [
+                        {"type": "mini_split", "producer": "hp"},
+                        {"type": "hydronic", "producer": "boiler"},
+                    ],
+                }
+            ],
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Enabled-by-default cost & savings sensors keep stable estimated_* entity_ids
+    # while displaying concise friendly names.
+    rate_state = hass.states.get("sensor.hvac_fusion_estimated_heating_cost_rate")
+    assert rate_state is not None
+    assert rate_state.attributes["friendly_name"] == "HVAC Fusion Heating cost rate"
+
+    savings_state = hass.states.get(
+        "sensor.hvac_fusion_estimated_savings_vs_fossil_fuel"
+    )
+    assert savings_state is not None
+    assert savings_state.attributes["friendly_name"] == "HVAC Fusion Savings vs fossil"
+
+    # Opt-in stacked cost sensors also expose concise display names and stable object IDs.
+    from custom_components.hvac_fusion.sensor import _build_cost_sensors
+
+    manager = hass.data[DOMAIN][entry.entry_id]
+    by_key = {s._attr_translation_key: s for s in _build_cost_sensors(manager)}
+    assert by_key["estimated_optimal_heating_cost"].name == "Optimal cost"
+    assert (
+        by_key["estimated_optimal_heating_cost"].suggested_object_id
+        == "estimated_optimal_heating_cost"
+    )
+    assert by_key["estimated_comfort_overhead_cost"].name == "Comfort overhead"
+    assert by_key["estimated_positive_savings_vs_fossil_fuel"].name == "Saved vs fossil"
+    assert by_key["estimated_positive_savings_vs_heat_pump"].name == "Saved vs HP"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
