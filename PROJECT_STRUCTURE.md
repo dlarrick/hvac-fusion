@@ -43,7 +43,7 @@ hvac-fusion/
 │       ├── climate.py                # HvacFusionSpaceClimate: virtual space climate entities (Tier 2/3)
 │       ├── config_flow.py            # UI Setup & Options Flow (4-menu hub + collapsed Advanced calibration)
 │       ├── const.py                  # Pure-Python domain constants, enums, configuration keys, and defaults
-│       ├── cost_tracker.py           # Pure-Python capacity estimation, modeled recovery rates & cost ledger
+│       ├── cost_tracker.py           # Pure-Python capacity, recovery rates, continuous HDD/CDD & cost ledger
 │       ├── diagnostics.py            # Standard HA Diagnostics download (provenance, synthesis, recovery rates)
 │       ├── dispatcher.py             # HA actuation adapter: hydronic zones, mini-split cycling & compensation
 │       ├── frontend_loader.py        # Uncached, version-fingerprinted Lovelace resource auto-loader
@@ -102,6 +102,7 @@ hvac-fusion/
     ├── test_comfort_boost.py         # Space comfort boost, stacking, linear decay, and restart survival
     ├── test_config_flow.py           # Form navigation, validation, CRUD for producers/spaces/tariffs
     ├── test_cycling.py               # Setpoint clamping detection & hysteresis cycling
+    ├── test_degree_days_and_schedule_cost.py # Continuous HDD/CDD, indoor DD, weather-baseline & schedule savings tests
     ├── test_llm_stage1.py            # Native LLM/MCP tools, Advisor guide ETag/SHA store & custom profile validation
     ├── test_llm_stage2.py            # Stage 2 MCP tools (diagnostics, history, schedules, calibration, backup) & Advanced UI
     ├── test_manager.py               # Manager lifecycle, topology generation, tariff sensors
@@ -124,7 +125,7 @@ hvac-fusion/
   * [`profile_validator.py`](custom_components/hvac_fusion/profile_validator.py): Pure-Python v1 producer profile schema & physics validator mirroring `hvac-profiles` CI rules.
   * [`topology_builder.py`](custom_components/hvac_fusion/topology_builder.py): Translates config dicts into `hvac-crossover`'s `SystemTopology` (producers, modulating boiler defaults, hydronic elements & GPM, and deterministic `{space_id}_{producer_id}_{idx}` emitter IDs) plus runtime lookup maps (`emitter_entity_map`, `emitter_types`, `emitter_zones`, `emitter_offsets`).
   * [`sensor_synthesis.py`](custom_components/hvac_fusion/sensor_synthesis.py): Two-stage (Sensors → Room → Space) temperature synthesis engine with asymmetric off-emitter confidence intervals and dual-scale occupancy weighting.
-  * [`cost_tracker.py`](custom_components/hvac_fusion/cost_tracker.py): Emitter BTU capacity estimation, modeled per-space warm-up recovery rates (`estimate_space_recovery_rates`), and hourly/cumulative cost & savings ledger (`CostTracker`) operating on plain-Python telemetry inputs.
+  * [`cost_tracker.py`](custom_components/hvac_fusion/cost_tracker.py): Emitter BTU capacity estimation, modeled per-space warm-up recovery rates (`estimate_space_recovery_rates`), continuous weather & UA-weighted/per-space indoor Heating/Cooling Degree Day integration (`DegreeDayTracker`), and hourly/cumulative cost, weather-baseline & schedule-savings ledger (`CostTracker`) operating on plain-Python telemetry inputs.
 * **Home Assistant Runtime Adapters & MCP Surface:**
   * [`sensor_runtime.py`](custom_components/hvac_fusion/sensor_runtime.py): `SpaceAndOutdoorSensorRuntime` — resolves HA entity/device/area registries, filters out own `hvac_fusion` entities to prevent recursive feedback, runs outdoor temperature failover with TTL cache and HA repair issues, tracks emitter airflow transitions, and invokes `sensor_synthesis.py`.
   * [`dispatcher.py`](custom_components/hvac_fusion/dispatcher.py): Translates `DispatchPlan` directives into physical `climate.set_hvac_mode` / `climate.set_temperature` calls with closed-loop emitter sensor compensation (`T_emitter - T_comfort`, bounded by `max_comfort_boost_f`, quantized to `target_temp_step` with anti-chatter hysteresis, mini-split `off → on` unpurged-thermistor guard bypassed when explicitly configured with non-onboard `TempSensorKind`, and fail-safe revert to whole-space setpoint), shared boiler secondary space fallback, setpoint-limit hysteresis cycling, and mini-split heating overshoot standby (`base_temp + 2.0°F` off / `+ 1.0°F` re-arm, skipped during `RAPID_ALL_SOURCES`).
@@ -143,7 +144,7 @@ Each living space configured in HVAC Fusion is exposed as a virtual `climate` en
 
 ### C. Advisory & Producer Entities ([`custom_components/hvac_fusion/sensor.py`](custom_components/hvac_fusion/sensor.py))
 * **Economic Crossover Temperature Sensor:** System-level break-even temperature between heat pump and auxiliary heating, with `break_even_cop`, `heat_pump`, `auxiliary_producer`, `system_phase`, and `control_enabled` attributes.
-* **Cost & Savings Sensors (`_build_cost_sensors`):** 2 enabled-by-default sensors (`Heating cost rate`, `Savings vs fossil`) plus 10 opt-in matrix & stacked-graph (`TOTAL_INCREASING`) sensors (`Optimal cost`, `Comfort overhead`, `Saved vs fossil`, `Saved vs HP`, and baseline rates/totals), keeping stable `estimated_*` entity IDs via `suggested_object_id`.
+* **Cost, Savings & Degree-Day Sensors (`_build_cost_sensors`, `_build_degree_day_and_space_sensors`):** 4 enabled-by-default sensors (`Heating cost rate`, `Savings vs fossil`, `Heating degree days`, `Cooling degree days` in `°F·d`) plus opt-in matrix, stacked-graph (`TOTAL_INCREASING`), whole-house (`Indoor HDD`/`CDD`, `Weather baseline cost`, `Schedule savings`), and per-space (`<Space> indoor HDD`/`CDD`, `heating cost`, `weather baseline cost`, `schedule savings`) sensors, keeping stable `estimated_*` entity IDs via `suggested_object_id`.
 * **Producer Status Sensors ([`HvacFusionProducerSensor`](custom_components/hvac_fusion/sensor.py)):** Dedicated operational state sensor (`idle`, `heating`, `cooling`, `locked_out`) for every energy producer:
   * Heat Pumps: Real-time `current_cop`, `capacity_derate_pct`, `mode_lock`, `nominal_capacity_btu`, `active_spaces`, and `safety_lockout`.
   * Boilers & Furnaces: `fuel_type`, `nominal_capacity_btu`, `rated_afue`, `reset_mode`, `estimated_supply_temp_f`, `estimated_return_temp_f`, `estimated_efficiency`, `estimated_load_btu`, `boiler_call_minutes`, `condensing_state`, and `active_spaces`.
@@ -157,7 +158,7 @@ Allows full UI-based setup and ongoing reconfiguration via Home Assistant Settin
   3. **Spaces & Emitters Hub:** Add, edit, or delete living spaces with primary & curated additional temperature sensors (`temp_sensor`, `temp_sensors`), room occupancy sensors (`occupancy_sensors`), floor area, ceiling height, arbitration priority (1–10), window/door binary sensors, and shared boiler roles (`independent`, `primary`, `secondary`). Includes nested sub-flows for:
      * **Emitters:** Attach mini-split heads, hydronic loops, or furnace registers to producers and physical actuation entities (`climate` or `switch`), with setpoint offsets, hydronic emitter characteristics, and mini-split head ratings.
      * **Schedule Presets:** Add or edit space preset modes linked directly to Home Assistant `schedule` entities.
-  4. **Tariffs, Safety Limits & Operational Policies:** Grouped into visual sections for electric, gas, propane, and oil tariffs (with live sensor/helper support and static fallbacks), heat pump low-ambient safety band, physical control toggle (dry-run mode), setpoint cycling band, shared max comfort boost & sensor compensation cap (`max_comfort_boost_f`, default `5.0°F`), and evaluation interval.
+  4. **Tariffs, Safety Limits & Operational Policies:** Grouped into visual sections for electric, gas, propane, and oil tariffs (with live sensor/helper support and static fallbacks), heat pump low-ambient safety band, freeze-protection threshold, physical control toggle (dry-run mode), setpoint cycling band, shared max comfort boost & sensor compensation cap (`max_comfort_boost_f`, default `5.0°F`), evaluation interval, and configurable `hdd_base_temp_f` / `cdd_base_temp_f` (default `65.0°F`).
 
 ### E. Frontend Dashboard Card Suite ([`frontend/`](frontend/) & [`custom_components/hvac_fusion/frontend_loader.py`](custom_components/hvac_fusion/frontend_loader.py))
 * **[`custom:schedule-preset-card`](frontend/src/schedule-preset-card.ts):** A 7-day schedule grid editor displaying visual preset blocks, enabling direct schedule editing, temperature target adjustments, and block additions/deletions.

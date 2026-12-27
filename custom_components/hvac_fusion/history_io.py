@@ -75,7 +75,14 @@ _SENSOR_ATTRS: tuple[str, ...] = (
     "optimal_cost_per_hr",
     "savings_vs_fossil_fuel_per_hr",
     "savings_vs_heat_pump_per_hr",
+    "weather_baseline_cost_per_hr",
+    "schedule_savings_per_hr",
     "total_heat_loss_btu_per_hr",
+    "base_temp_f",
+    "today",
+    "yesterday",
+    "indoor_hdd",
+    "indoor_cdd",
 )
 
 _WEATHER_ATTRS: tuple[str, ...] = (

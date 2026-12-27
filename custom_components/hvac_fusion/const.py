@@ -37,6 +37,13 @@ class ActiveSourceType(StrEnum):
     HYBRID = "hybrid"
 
 
+class DegreeDayKind(StrEnum):
+    """Canonical heating vs. cooling degree-day direction."""
+
+    HEATING = "heating"
+    COOLING = "cooling"
+
+
 class EmitterConfigType(StrEnum):
     """Configured emitter hardware category in space config."""
 
@@ -292,6 +299,18 @@ DEFAULT_MAX_COMFORT_BOOST_F = 5.0
 MAX_COMFORT_BOOST_LIMIT_F = 10.0
 SENSOR_COMPENSATION_HYSTERESIS_RATIO = 0.6
 DEFAULT_TARGET_TEMP_STEP_F = 1.0
+
+CONF_HDD_BASE_TEMP_F = "hdd_base_temp_f"
+DEFAULT_HDD_BASE_TEMP_F = 65.0
+MIN_HDD_BASE_TEMP_F = 45.0
+MAX_HDD_BASE_TEMP_F = 80.0
+
+CONF_CDD_BASE_TEMP_F = "cdd_base_temp_f"
+DEFAULT_CDD_BASE_TEMP_F = 65.0
+MIN_CDD_BASE_TEMP_F = 50.0
+MAX_CDD_BASE_TEMP_F = 90.0
+
+UNIT_DEGREE_DAYS_F = "°F·d"
 
 CONF_PRESETS = "presets"
 PRESET_MANUAL = "manual"

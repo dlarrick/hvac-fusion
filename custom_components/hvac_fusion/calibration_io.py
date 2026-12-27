@@ -36,6 +36,7 @@ from hvac_crossover import (
 from .const import (
     CONF_BASE_WEIGHT,
     CONF_CALIBRATION_NOTES,
+    CONF_CDD_BASE_TEMP_F,
     CONF_CEILING_HEIGHT,
     CONF_CONTROL_ENABLED,
     CONF_CYCLING_BAND,
@@ -50,6 +51,7 @@ from .const import (
     CONF_FREEZE_PROTECTION_TEMP_F,
     CONF_FUEL_TYPE,
     CONF_HAS_OUTDOOR_RESET,
+    CONF_HDD_BASE_TEMP_F,
     CONF_HEAT_PUMP_SAFETY_BAND_F,
     CONF_HYDRONIC_ELEMENTS,
     CONF_HYDRONIC_TYPE,
@@ -80,12 +82,14 @@ from .const import (
     CONF_WINDOW_SENSOR,
     CONF_ZONE_ID,
     CONFIG_BACKUP_SCHEMA_VERSION,
+    DEFAULT_CDD_BASE_TEMP_F,
     DEFAULT_CYCLING_BAND,
     DEFAULT_DEMAND_RAMP_BASE_TEMP_F,
     DEFAULT_DEMAND_RAMP_MAX_TEMP_F,
     DEFAULT_ENVELOPE_SCORE,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
     DEFAULT_FREEZE_PROTECTION_TEMP_F,
+    DEFAULT_HDD_BASE_TEMP_F,
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_THERMAL_MASS,
@@ -986,6 +990,8 @@ _POLICY_SNAPSHOT_SPEC = {
         CONF_FREEZE_PROTECTION_TEMP_F,
         DEFAULT_FREEZE_PROTECTION_TEMP_F,
     ),
+    "hdd_base_temp_f": (CONF_HDD_BASE_TEMP_F, DEFAULT_HDD_BASE_TEMP_F),
+    "cdd_base_temp_f": (CONF_CDD_BASE_TEMP_F, DEFAULT_CDD_BASE_TEMP_F),
 }
 _TARIFF_SNAPSHOT_SPEC = {
     "electric_cost_per_kwh": "elec_cost_per_kwh",
@@ -1134,6 +1140,7 @@ async def async_build_diagnostic_snapshot(
         "spaces": spaces_out,
         "runtime": {
             "cost_estimates": dict(manager.cost_estimates),
+            "degree_days": manager.degree_days_summary,
             "emitter_compensation": dict(getattr(manager, "_emitter_compensation", {})),
             "modeled_recovery_rates": live["modeled_recovery_rates"],
             "plan_diagnostics": live["plan_diag"],

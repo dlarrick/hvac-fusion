@@ -34,6 +34,7 @@ from hvac_crossover import (
 )
 
 from .const import (
+    CONF_CDD_BASE_TEMP_F,
     CONF_CEILING_HEIGHT,
     CONF_CONTROL_ENABLED,
     CONF_CYCLING_BAND,
@@ -52,6 +53,7 @@ from .const import (
     CONF_GAS_COST_PER_THERM,
     CONF_GAS_RATE_SENSOR,
     CONF_HAS_OUTDOOR_RESET,
+    CONF_HDD_BASE_TEMP_F,
     CONF_HEAT_PUMP_SAFETY_BAND_F,
     CONF_HYDRONIC_ELEMENTS,
     CONF_HYDRONIC_TYPE,
@@ -83,19 +85,25 @@ from .const import (
     CONF_TYPE,
     CONF_WINDOW_SENSOR,
     CONF_ZONE_ID,
+    DEFAULT_CDD_BASE_TEMP_F,
     DEFAULT_CYCLING_BAND,
     DEFAULT_DEMAND_RAMP_BASE_TEMP_F,
     DEFAULT_DEMAND_RAMP_MAX_TEMP_F,
     DEFAULT_ENVELOPE_SCORE,
     DEFAULT_EVALUATION_INTERVAL_MINUTES,
     DEFAULT_FREEZE_PROTECTION_TEMP_F,
+    DEFAULT_HDD_BASE_TEMP_F,
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_MAX_COMFORT_BOOST_F,
     DEFAULT_THERMAL_MASS,
     DOMAIN,
+    MAX_CDD_BASE_TEMP_F,
     MAX_COMFORT_BOOST_LIMIT_F,
     MAX_FREEZE_PROTECTION_TEMP_F,
+    MAX_HDD_BASE_TEMP_F,
+    MIN_CDD_BASE_TEMP_F,
     MIN_FREEZE_PROTECTION_TEMP_F,
+    MIN_HDD_BASE_TEMP_F,
     EmitterConfigType,
 )
 from .profile_store import (
@@ -885,6 +893,14 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 self._options[CONF_EVALUATION_INTERVAL_MINUTES] = int(
                     pol_sec[CONF_EVALUATION_INTERVAL_MINUTES]
                 )
+            if CONF_HDD_BASE_TEMP_F in pol_sec:
+                self._options[CONF_HDD_BASE_TEMP_F] = float(
+                    pol_sec[CONF_HDD_BASE_TEMP_F]
+                )
+            if CONF_CDD_BASE_TEMP_F in pol_sec:
+                self._options[CONF_CDD_BASE_TEMP_F] = float(
+                    pol_sec[CONF_CDD_BASE_TEMP_F]
+                )
             return await self.async_step_init()
 
         producers = self._options.get(CONF_PRODUCERS, {})
@@ -988,6 +1004,18 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                             DEFAULT_EVALUATION_INTERVAL_MINUTES,
                         ),
                     ): _num_box(1, 60, 1),
+                    vol.Optional(
+                        CONF_HDD_BASE_TEMP_F,
+                        default=self._options.get(
+                            CONF_HDD_BASE_TEMP_F, DEFAULT_HDD_BASE_TEMP_F
+                        ),
+                    ): _num_box(MIN_HDD_BASE_TEMP_F, MAX_HDD_BASE_TEMP_F, 0.5),
+                    vol.Optional(
+                        CONF_CDD_BASE_TEMP_F,
+                        default=self._options.get(
+                            CONF_CDD_BASE_TEMP_F, DEFAULT_CDD_BASE_TEMP_F
+                        ),
+                    ): _num_box(MIN_CDD_BASE_TEMP_F, MAX_CDD_BASE_TEMP_F, 0.5),
                 }
             )
         )

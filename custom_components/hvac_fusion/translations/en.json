@@ -102,10 +102,14 @@
               "control_enabled": "Enable Physical Control (Uncheck for Dry-Run mode)",
               "cycling_band_deg": "Setpoint Cycling Band (°F)",
               "max_comfort_boost_f": "Max Comfort Boost & Sensor Compensation (°F)",
-              "evaluation_interval_minutes": "Evaluation Interval (minutes)"
+              "evaluation_interval_minutes": "Evaluation Interval (minutes)",
+              "hdd_base_temp_f": "Heating Degree Day Base Temperature (°F)",
+              "cdd_base_temp_f": "Cooling Degree Day Base Temperature (°F)"
             },
             "data_description": {
-              "max_comfort_boost_f": "Maximum ±°F cap shared by temporary Comfort Boost stacking and closed-loop physical emitter sensor compensation (set to 0 to disable both)."
+              "max_comfort_boost_f": "Maximum ±°F cap shared by temporary Comfort Boost stacking and closed-loop physical emitter sensor compensation (set to 0 to disable both).",
+              "hdd_base_temp_f": "Reference outdoor base temperature for Heating Degree Days and steady-state weather-baseline heating cost (NOAA standard: 65°F).",
+              "cdd_base_temp_f": "Reference outdoor base temperature for Cooling Degree Days (NOAA standard: 65°F)."
             }
           }
         },
@@ -123,7 +127,9 @@
           "cycling_band_deg": "Setpoint Cycling Band (°F)",
           "max_comfort_boost_f": "Max Comfort Boost & Sensor Compensation (°F)",
           "evaluation_interval_minutes": "Evaluation Interval (minutes)",
-          "freeze_protection_temp_f": "Space Freeze-Protection Threshold (°F)"
+          "freeze_protection_temp_f": "Space Freeze-Protection Threshold (°F)",
+          "hdd_base_temp_f": "Heating Degree Day Base Temperature (°F)",
+          "cdd_base_temp_f": "Cooling Degree Day Base Temperature (°F)"
         }
       },
       "producers_menu": {
@@ -453,6 +459,24 @@
       },
       "estimated_heat_pump_baseline_cost_rate": {
         "name": "HP baseline rate"
+      },
+      "heating_degree_days": {
+        "name": "Heating degree days"
+      },
+      "cooling_degree_days": {
+        "name": "Cooling degree days"
+      },
+      "indoor_heating_degree_days": {
+        "name": "Indoor HDD"
+      },
+      "indoor_cooling_degree_days": {
+        "name": "Indoor CDD"
+      },
+      "estimated_weather_baseline_cost": {
+        "name": "Weather baseline cost"
+      },
+      "estimated_schedule_savings": {
+        "name": "Schedule savings"
       }
     }
   },

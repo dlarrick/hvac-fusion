@@ -30,6 +30,24 @@
       },
       "estimated_heat_pump_baseline_cost_rate": {
         "default": "mdi:heat-pump"
+      },
+      "heating_degree_days": {
+        "default": "mdi:thermometer-chevron-down"
+      },
+      "cooling_degree_days": {
+        "default": "mdi:thermometer-chevron-up"
+      },
+      "indoor_heating_degree_days": {
+        "default": "mdi:thermometer-chevron-down"
+      },
+      "indoor_cooling_degree_days": {
+        "default": "mdi:thermometer-chevron-up"
+      },
+      "estimated_weather_baseline_cost": {
+        "default": "mdi:thermometer-lines"
+      },
+      "estimated_schedule_savings": {
+        "default": "mdi:piggy-bank-outline"
       }
     }
   }
