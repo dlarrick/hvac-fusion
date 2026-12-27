@@ -1,6 +1,7 @@
 import { LitElement, html, css, PropertyValues } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import {
+  ActiveSourceType,
   ComfortBoostFeeling,
   ComfortBoostFeelingValue,
   DAYS_OF_WEEK,
@@ -392,6 +393,36 @@ export class HvacFusionStatusCard extends LitElement {
       border: 1px solid rgba(251, 146, 60, 0.35);
       white-space: nowrap;
       flex-shrink: 0;
+    }
+
+    .source-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 9999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .source-chip.heat-pump {
+      background: rgba(52, 211, 153, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(52, 211, 153, 0.32);
+    }
+
+    .source-chip.fossil {
+      background: rgba(251, 146, 60, 0.15);
+      color: #fb923c;
+      border: 1px solid rgba(251, 146, 60, 0.32);
+    }
+
+    .source-chip.hybrid {
+      background: rgba(167, 139, 250, 0.16);
+      color: #c4b5fd;
+      border: 1px solid rgba(167, 139, 250, 0.35);
     }
 
     .day-nav {
@@ -855,6 +886,39 @@ export class HvacFusionStatusCard extends LitElement {
         ? `Rapid Recovery active (${rapidRemaining}m remaining)`
         : 'Rapid Recovery active (all viable heat sources)';
 
+    const rawSourceType =
+      typeof stateObj?.attributes?.active_source_type === 'string'
+        ? stateObj.attributes.active_source_type.toLowerCase()
+        : '';
+    const activeProducersList: string[] = Array.isArray(stateObj?.attributes?.active_producers)
+      ? (stateObj.attributes.active_producers as string[])
+      : stateObj?.attributes?.active_producer
+      ? String(stateObj.attributes.active_producer)
+          .split(',')
+          .map((p: string) => p.trim())
+          .filter(Boolean)
+      : [];
+    const producersSuffix =
+      activeProducersList.length > 0 ? ` (${activeProducersList.join(', ')})` : '';
+    const isCoolingAction =
+      String(stateObj?.attributes?.hvac_action || '').toLowerCase() === 'cooling';
+    let sourceChipClass = '';
+    let sourceChipLabel = '';
+    let sourceChipTitle = '';
+    if (rawSourceType === ActiveSourceType.HEAT_PUMP) {
+      sourceChipClass = 'heat-pump';
+      sourceChipLabel = `${isCoolingAction ? '❄️' : '🌀'} Heat Pump`;
+      sourceChipTitle = `Active source: Heat Pump${producersSuffix}`;
+    } else if (rawSourceType === ActiveSourceType.FOSSIL) {
+      sourceChipClass = 'fossil';
+      sourceChipLabel = '🔥 Fossil';
+      sourceChipTitle = `Active source: Fossil${producersSuffix}`;
+    } else if (rawSourceType === ActiveSourceType.HYBRID) {
+      sourceChipClass = 'hybrid';
+      sourceChipLabel = '🔀 Hybrid';
+      sourceChipTitle = `Active source: Hybrid${producersSuffix}`;
+    }
+
     const selectedDay = DAYS_OF_WEEK[this.selectedDayIndex];
     const dayLabel = DAY_LABELS[selectedDay];
     const todayIndex = getTodayIndex();
@@ -879,6 +943,13 @@ export class HvacFusionStatusCard extends LitElement {
             >
               ${this.isManual ? '⚠️ Manual Hold' : `🎯 ${this.currentPresetMode}`}
             </span>
+            ${sourceChipLabel
+              ? html`
+                  <span class="source-chip ${sourceChipClass}" title="${sourceChipTitle}">
+                    ${sourceChipLabel}
+                  </span>
+                `
+              : ''}
             ${rapidRecoveryActive
               ? html`
                   <span class="rapid-chip" title="${rapidChipTitle}">
@@ -1177,6 +1248,19 @@ export class HvacFusionStatusCard extends LitElement {
         ? (attrs.cycling_emitters as string[])
         : [];
       pills.push(pill('Cycling Emitters', cycling.length > 0 ? cycling.join(', ') : 'None'));
+    }
+
+    if (this.shouldShowAttribute('overshoot_standby_emitters')) {
+      const standby = Array.isArray(attrs.overshoot_standby_emitters)
+        ? (attrs.overshoot_standby_emitters as string[])
+        : [];
+      pills.push(
+        pill(
+          'Overshoot Standby',
+          standby.length > 0 ? standby.join(', ') : 'None',
+          standby.length > 0 ? '#fbbf24' : undefined
+        )
+      );
     }
 
     if (this.shouldShowAttribute('in_recovery')) {

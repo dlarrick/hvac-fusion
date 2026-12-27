@@ -125,7 +125,14 @@ export const ProducerState = {
   IDLE: 'idle',
   HEATING: 'heating',
   COOLING: 'cooling',
-  LOCKED_OUT: 'locked_out'
+  LOCKED_OUT: 'locked_out',
+  OFFLINE: 'offline'
+} as const;
+
+export const ActiveSourceType = {
+  HEAT_PUMP: 'heat_pump',
+  FOSSIL: 'fossil',
+  HYBRID: 'hybrid'
 } as const;
 
 export const ProducerType = {
@@ -161,7 +168,6 @@ export interface RoomSensorContribution {
 export const DEFAULT_STATUS_DIAGNOSTICS: readonly string[] = [
   'phase',
   'active_producer',
-  'rapid_recovery',
   'economic_crossover_temp',
   'temp_confidence_range',
   'temp_sensor_contributions',
@@ -173,9 +179,7 @@ export const DEFAULT_SYSTEM_DIAGNOSTICS: readonly string[] = [
   'system_phase',
   'outdoor_temp_source',
   'dispatch_overhead_reason',
-  'control_enabled',
-  'heat_pump',
-  'auxiliary_producer'
+  'cumulative_estimated_cost'
 ];
 
 export interface InternalBlock {

@@ -29,6 +29,14 @@ class ProducerStatus(StrEnum):
     OFFLINE = "offline"
 
 
+class ActiveSourceType(StrEnum):
+    """Canonical active energy source category for a living space."""
+
+    HEAT_PUMP = "heat_pump"
+    FOSSIL = "fossil"
+    HYBRID = "hybrid"
+
+
 class EmitterConfigType(StrEnum):
     """Configured emitter hardware category in space config."""
 

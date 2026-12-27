@@ -633,7 +633,13 @@ const ProducerState = {
   IDLE: "idle",
   HEATING: "heating",
   COOLING: "cooling",
-  LOCKED_OUT: "locked_out"
+  LOCKED_OUT: "locked_out",
+  OFFLINE: "offline"
+};
+const ActiveSourceType = {
+  HEAT_PUMP: "heat_pump",
+  FOSSIL: "fossil",
+  HYBRID: "hybrid"
 };
 const ProducerType = {
   INVERTER_HEAT_PUMP: "inverter_heat_pump"
@@ -641,7 +647,6 @@ const ProducerType = {
 const DEFAULT_STATUS_DIAGNOSTICS = [
   "phase",
   "active_producer",
-  "rapid_recovery",
   "economic_crossover_temp",
   "temp_confidence_range",
   "temp_sensor_contributions",
@@ -652,9 +657,7 @@ const DEFAULT_SYSTEM_DIAGNOSTICS = [
   "system_phase",
   "outdoor_temp_source",
   "dispatch_overhead_reason",
-  "control_enabled",
-  "heat_pump",
-  "auxiliary_producer"
+  "cumulative_estimated_cost"
 ];
 function timeStringToMinutes(timeStr) {
   if (!timeStr) return 0;
@@ -3341,6 +3344,10 @@ const AVAILABLE_STATUS_DIAGNOSTICS = [
   { key: "window_open", label: "Window / Door Interlock (Open vs Closed)" },
   { key: "active_delivery_units", label: "Active Delivery Units (Indoor heads / hydronic loops)" },
   { key: "cycling_emitters", label: "Cycling Emitters (Emitters clamped by limit hysteresis)" },
+  {
+    key: "overshoot_standby_emitters",
+    label: "Overshoot Standby Emitters (Mini-split heads paused for heating overshoot)"
+  },
   { key: "in_recovery", label: "Setback Recovery State" }
 ];
 const _HvacFusionStatusEditor = class _HvacFusionStatusEditor extends i {
@@ -3736,7 +3743,7 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     }
   }
   render() {
-    var _a2, _b, _c, _d, _e, _f, _g, _h, _i;
+    var _a2, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
     if (!((_a2 = this.config) == null ? void 0 : _a2.entity)) {
       return b`
         <ha-card>
@@ -3753,6 +3760,26 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     const rapidRecoveryActive = Boolean((_e = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _e.rapid_recovery);
     const rapidRemaining = (_f = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _f.rapid_recovery_remaining_minutes;
     const rapidChipTitle = rapidRemaining !== void 0 && rapidRemaining !== null ? `Rapid Recovery active (${rapidRemaining}m remaining)` : "Rapid Recovery active (all viable heat sources)";
+    const rawSourceType = typeof ((_g = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _g.active_source_type) === "string" ? stateObj.attributes.active_source_type.toLowerCase() : "";
+    const activeProducersList = Array.isArray((_h = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _h.active_producers) ? stateObj.attributes.active_producers : ((_i = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _i.active_producer) ? String(stateObj.attributes.active_producer).split(",").map((p2) => p2.trim()).filter(Boolean) : [];
+    const producersSuffix = activeProducersList.length > 0 ? ` (${activeProducersList.join(", ")})` : "";
+    const isCoolingAction = String(((_j = stateObj == null ? void 0 : stateObj.attributes) == null ? void 0 : _j.hvac_action) || "").toLowerCase() === "cooling";
+    let sourceChipClass = "";
+    let sourceChipLabel = "";
+    let sourceChipTitle = "";
+    if (rawSourceType === ActiveSourceType.HEAT_PUMP) {
+      sourceChipClass = "heat-pump";
+      sourceChipLabel = `${isCoolingAction ? "❄️" : "🌀"} Heat Pump`;
+      sourceChipTitle = `Active source: Heat Pump${producersSuffix}`;
+    } else if (rawSourceType === ActiveSourceType.FOSSIL) {
+      sourceChipClass = "fossil";
+      sourceChipLabel = "🔥 Fossil";
+      sourceChipTitle = `Active source: Fossil${producersSuffix}`;
+    } else if (rawSourceType === ActiveSourceType.HYBRID) {
+      sourceChipClass = "hybrid";
+      sourceChipLabel = "🔀 Hybrid";
+      sourceChipTitle = `Active source: Hybrid${producersSuffix}`;
+    }
     const selectedDay = DAYS_OF_WEEK[this.selectedDayIndex];
     const dayLabel = DAY_LABELS[selectedDay];
     const todayIndex = getTodayIndex();
@@ -3774,6 +3801,11 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
             >
               ${this.isManual ? "⚠️ Manual Hold" : `🎯 ${this.currentPresetMode}`}
             </span>
+            ${sourceChipLabel ? b`
+                  <span class="source-chip ${sourceChipClass}" title="${sourceChipTitle}">
+                    ${sourceChipLabel}
+                  </span>
+                ` : ""}
             ${rapidRecoveryActive ? b`
                   <span class="rapid-chip" title="${rapidChipTitle}">
                     ⚡ Rapid Recovery
@@ -3860,7 +3892,7 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
             ` : ""}
 
         <!-- Section 2: Comfort Boost Toolbar -->
-        ${this.config.show_boost !== false && Boolean((_i = (_h = (_g = this.hass) == null ? void 0 : _g.services) == null ? void 0 : _h.hvac_fusion) == null ? void 0 : _i.comfort_boost) ? b`
+        ${this.config.show_boost !== false && Boolean((_m = (_l = (_k = this.hass) == null ? void 0 : _k.services) == null ? void 0 : _l.hvac_fusion) == null ? void 0 : _m.comfort_boost) ? b`
               <div class="boost-section">
                 <div class="boost-header">
                   <span class="boost-title">🕒 Temporary Comfort Bump</span>
@@ -4011,6 +4043,16 @@ const _HvacFusionStatusCard = class _HvacFusionStatusCard extends i {
     if (this.shouldShowAttribute("cycling_emitters")) {
       const cycling = Array.isArray(attrs.cycling_emitters) ? attrs.cycling_emitters : [];
       pills.push(pill("Cycling Emitters", cycling.length > 0 ? cycling.join(", ") : "None"));
+    }
+    if (this.shouldShowAttribute("overshoot_standby_emitters")) {
+      const standby = Array.isArray(attrs.overshoot_standby_emitters) ? attrs.overshoot_standby_emitters : [];
+      pills.push(
+        pill(
+          "Overshoot Standby",
+          standby.length > 0 ? standby.join(", ") : "None",
+          standby.length > 0 ? "#fbbf24" : void 0
+        )
+      );
     }
     if (this.shouldShowAttribute("in_recovery")) {
       pills.push(pill("Recovery State", Boolean(attrs.in_recovery) ? "In Recovery" : "Normal"));
@@ -4208,6 +4250,36 @@ _HvacFusionStatusCard.styles = [
       border: 1px solid rgba(251, 146, 60, 0.35);
       white-space: nowrap;
       flex-shrink: 0;
+    }
+
+    .source-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 9999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .source-chip.heat-pump {
+      background: rgba(52, 211, 153, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(52, 211, 153, 0.32);
+    }
+
+    .source-chip.fossil {
+      background: rgba(251, 146, 60, 0.15);
+      color: #fb923c;
+      border: 1px solid rgba(251, 146, 60, 0.32);
+    }
+
+    .source-chip.hybrid {
+      background: rgba(167, 139, 250, 0.16);
+      color: #c4b5fd;
+      border: 1px solid rgba(167, 139, 250, 0.35);
     }
 
     .day-nav {
@@ -5020,6 +5092,7 @@ const _HvacFusionSystemCard = class _HvacFusionSystemCard extends i {
     const stateLabel = stateStr.replace(/_/g, " ").replace(/\b\w/g, (c2) => c2.toUpperCase());
     let stateClass = "state-idle";
     let icon = "⏸️";
+    const isOffline = stateStr === ProducerState.OFFLINE;
     if (stateStr === ProducerState.HEATING) {
       stateClass = "state-heating";
       icon = "🔥";
@@ -5029,10 +5102,15 @@ const _HvacFusionSystemCard = class _HvacFusionSystemCard extends i {
     } else if (stateStr === ProducerState.LOCKED_OUT) {
       stateClass = "state-locked";
       icon = "🔒";
+    } else if (isOffline) {
+      stateClass = "state-offline";
+      icon = "⛔";
     }
     const isHeatPump = attrs.producer_type === ProducerType.INVERTER_HEAT_PUMP || attrs.current_cop !== void 0;
     const parts = [];
-    if (isHeatPump) {
+    if (isOffline) {
+      parts.push("Marked offline");
+    } else if (isHeatPump) {
       const copNum = this.parseFiniteNumber(attrs.current_cop);
       if (copNum !== null) {
         parts.push(`COP ${copNum.toFixed(2)}`);
@@ -5069,14 +5147,14 @@ const _HvacFusionSystemCard = class _HvacFusionSystemCard extends i {
     }
     const subText = parts.length > 0 ? parts.join(" • ") : "Standby";
     const isIdleBoiler = stateStr === ProducerState.IDLE && !isHeatPump;
-    const titleDetail = isIdleBoiler && parts.length > 0 ? `${rawName}: ${stateLabel} (Projected next call: ${subText})` : `${rawName}: ${stateLabel} (${subText})`;
+    const titleDetail = isOffline ? `${rawName}: Offline (excluded from dispatch)` : isIdleBoiler && parts.length > 0 ? `${rawName}: ${stateLabel} (Projected next call: ${subText})` : `${rawName}: ${stateLabel} (${subText})`;
     return b`
-      <div class="producer-pill" title="${titleDetail}">
+      <div class="producer-pill ${isOffline ? "offline" : ""}" title="${titleDetail}">
         <div class="producer-top">
           <span class="producer-name">${icon} ${rawName}</span>
           <span class="producer-state ${stateClass}">${stateLabel}</span>
         </div>
-        <div class="producer-sub ${isIdleBoiler ? "idle-muted" : ""}">${subText}</div>
+        <div class="producer-sub ${isIdleBoiler || isOffline ? "idle-muted" : ""}">${subText}</div>
       </div>
     `;
   }
@@ -5573,6 +5651,11 @@ _HvacFusionSystemCard.styles = [
       min-width: 0;
     }
 
+    .producer-pill.offline {
+      opacity: 0.6;
+      border-style: dashed;
+    }
+
     .producer-top {
       display: flex;
       justify-content: space-between;
@@ -5609,6 +5692,10 @@ _HvacFusionSystemCard.styles = [
 
     .state-locked {
       color: #f87171;
+    }
+
+    .state-offline {
+      color: #94a3b8;
     }
 
     .producer-sub {
@@ -5728,6 +5815,7 @@ window.customCards.push({
   }
 });
 export {
+  ActiveSourceType,
   ComfortBoostFeeling,
   DAYS_OF_WEEK,
   DAY_LABELS,

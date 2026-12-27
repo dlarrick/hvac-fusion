@@ -402,6 +402,11 @@ export class HvacFusionSystemCard extends LitElement {
       min-width: 0;
     }
 
+    .producer-pill.offline {
+      opacity: 0.6;
+      border-style: dashed;
+    }
+
     .producer-top {
       display: flex;
       justify-content: space-between;
@@ -440,6 +445,10 @@ export class HvacFusionSystemCard extends LitElement {
       color: #f87171;
     }
 
+    .state-offline {
+      color: #94a3b8;
+    }
+
     .producer-sub {
       font-size: 0.7rem;
       color: var(--secondary-text-color, #94a3b8);
@@ -462,6 +471,7 @@ export class HvacFusionSystemCard extends LitElement {
 
     let stateClass = 'state-idle';
     let icon = '⏸️';
+    const isOffline = stateStr === ProducerState.OFFLINE;
     if (stateStr === ProducerState.HEATING) {
       stateClass = 'state-heating';
       icon = '🔥';
@@ -471,6 +481,9 @@ export class HvacFusionSystemCard extends LitElement {
     } else if (stateStr === ProducerState.LOCKED_OUT) {
       stateClass = 'state-locked';
       icon = '🔒';
+    } else if (isOffline) {
+      stateClass = 'state-offline';
+      icon = '⛔';
     }
 
     const isHeatPump =
@@ -478,7 +491,9 @@ export class HvacFusionSystemCard extends LitElement {
       attrs.current_cop !== undefined;
 
     const parts: string[] = [];
-    if (isHeatPump) {
+    if (isOffline) {
+      parts.push('Marked offline');
+    } else if (isHeatPump) {
       const copNum = this.parseFiniteNumber(attrs.current_cop);
       if (copNum !== null) {
         parts.push(`COP ${copNum.toFixed(2)}`);
@@ -517,17 +532,19 @@ export class HvacFusionSystemCard extends LitElement {
     const subText = parts.length > 0 ? parts.join(' • ') : 'Standby';
     const isIdleBoiler = stateStr === ProducerState.IDLE && !isHeatPump;
     const titleDetail =
-      isIdleBoiler && parts.length > 0
+      isOffline
+        ? `${rawName}: Offline (excluded from dispatch)`
+        : isIdleBoiler && parts.length > 0
         ? `${rawName}: ${stateLabel} (Projected next call: ${subText})`
         : `${rawName}: ${stateLabel} (${subText})`;
 
     return html`
-      <div class="producer-pill" title="${titleDetail}">
+      <div class="producer-pill ${isOffline ? 'offline' : ''}" title="${titleDetail}">
         <div class="producer-top">
           <span class="producer-name">${icon} ${rawName}</span>
           <span class="producer-state ${stateClass}">${stateLabel}</span>
         </div>
-        <div class="producer-sub ${isIdleBoiler ? 'idle-muted' : ''}">${subText}</div>
+        <div class="producer-sub ${isIdleBoiler || isOffline ? 'idle-muted' : ''}">${subText}</div>
       </div>
     `;
   }
