@@ -85,6 +85,34 @@ class OccupancySensorKind(StrEnum):
     SUPPLEMENTAL = "supplemental"
 
 
+class RoomSelector(StrEnum):
+    """Dynamic (floating) room target selectors for space sensing overrides."""
+
+    ALL = "all"
+    STANDBY = "standby"
+    COLDEST = "coldest"
+    OCCUPIED = "occupied"
+    UNOCCUPIED = "unoccupied"
+
+
+class RoomOccupancyOverride(StrEnum):
+    """Forced room occupancy certainty state for a space sensing override."""
+
+    OCCUPIED = "occupied"
+    UNOCCUPIED = "unoccupied"
+    NEUTRAL = "neutral"
+
+
+class RoomOverrideEventKind(StrEnum):
+    """Lifecycle and tight-deadband event kinds recorded in room override history."""
+
+    SET = "set"
+    REPLACED = "replaced"
+    CLEARED = "cleared"
+    EXPIRED = "expired"
+    DEADBAND_CLIPPED = "deadband_clipped"
+
+
 class SensorCompensationFallbackReason(StrEnum):
     """Reason closed-loop emitter sensor compensation reverted to base setpoint."""
 
@@ -201,6 +229,9 @@ EMITTER_OFF_MAX_BIAS_F = 10.0
 EMITTER_OFF_UNKNOWN_OUTDOOR_BIAS_F = 5.0
 OUTLIER_MEDIAN_DEVIATION_F = 4.0
 SYNTHESIS_DEGRADED_UNCERTAINTY_F = 2.5
+MIN_PLAUSIBLE_INDOOR_TEMP_F = 32.0
+MAX_PLAUSIBLE_INDOOR_TEMP_F = 130.0
+OCCUPIED_SELECTOR_THRESHOLD = 50.0
 
 # Shared numeric validation bounds (Config Flow, MCP schemas, calibration & schedule I/O)
 MIN_SETPOINT_F = 45.0
@@ -269,6 +300,7 @@ CONF_SENSOR_KIND = "kind"
 CONF_SENSOR_OFFSET_F = "offset_f"
 CONF_ROOM_ID = "room_id"
 CONF_BASE_WEIGHT = "base_weight"
+CONF_STANDBY = "standby"
 CONF_WINDOW_SENSOR = "window_sensor"
 CONF_EMITTERS = "emitters"
 CONF_PRODUCER = "producer"
@@ -299,6 +331,19 @@ DEFAULT_MAX_COMFORT_BOOST_F = 5.0
 MAX_COMFORT_BOOST_LIMIT_F = 10.0
 SENSOR_COMPENSATION_HYSTERESIS_RATIO = 0.6
 DEFAULT_TARGET_TEMP_STEP_F = 1.0
+
+CONF_MAX_OVERRIDE_SPACE_DRIFT_F = "max_override_space_drift_f"
+DEFAULT_MAX_OVERRIDE_SPACE_DRIFT_F = 3.0
+MAX_OVERRIDE_SPACE_DRIFT_LIMIT_F = 8.0
+OVERRIDE_SPACE_DRIFT_TAPER_F = 0.5
+OVERRIDE_SPACE_DRIFT_OPPOSITE_MARGIN_F = 1.0
+
+MIN_ROOM_OVERRIDE_WEIGHT = 0.0
+MAX_ROOM_OVERRIDE_WEIGHT = 5.0
+DEFAULT_ROOM_OVERRIDE_DURATION_MINUTES = 120
+MAX_ROOM_OVERRIDE_DURATION_MINUTES = 1440
+MAX_ROOM_OVERRIDES_PER_SPACE = 20
+MAX_ROOM_OVERRIDE_HISTORY = 25
 
 CONF_HDD_BASE_TEMP_F = "hdd_base_temp_f"
 DEFAULT_HDD_BASE_TEMP_F = 65.0

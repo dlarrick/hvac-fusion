@@ -148,6 +148,14 @@ _TEMP_SENSOR_ITEM_SCHEMA = probatio.Any(
                 "room_id",
                 description="Optional explicit room/area ID override (<= 64 chars).",
             ): _NON_EMPTY_STRING,
+            probatio.Optional(
+                "standby",
+                description=(
+                    "Optional boolean (default false): mark room as pre-curated standby "
+                    "(dormant until activated by set_room_override; at least one non-standby "
+                    "sensor must remain in the space)."
+                ),
+            ): bool,
         }
     ),
 )

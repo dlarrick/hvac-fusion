@@ -163,3 +163,93 @@ rapid_recovery:
       default: true
       selector:
         boolean:
+
+set_room_override:
+  name: Set Room Sensing Override
+  description: Temporarily overrides room occupancy certainty and/or comfort synthesis weight for specific rooms or dynamic room selectors (all, standby, coldest, occupied, unoccupied) without affecting physical temperature tracking.
+  target:
+    entity:
+      integration: hvac_fusion
+      domain: climate
+  fields:
+    rooms:
+      name: Rooms or Selectors
+      description: One or more curated room IDs in this space and/or dynamic selectors (`all` = non-standby rooms only, `standby`, `coldest`, `occupied`, `unoccupied`).
+      required: true
+      example:
+        - living_room
+      selector:
+        object:
+    occupancy:
+      name: Occupancy Override
+      description: Force occupancy certainty for targeted rooms (rejected when targeting floating 'occupied' or 'unoccupied' selectors).
+      selector:
+        select:
+          options:
+            - label: Occupied (3.0x)
+              value: occupied
+            - label: Unoccupied (0.15x)
+              value: unoccupied
+            - label: Neutral (1.0x)
+              value: neutral
+    weight:
+      name: Comfort Base Weight
+      description: Absolute comfort synthesis weight override (0.0 excludes the room; up to 5.0; omitted keeps static weight or activates standby room at its configured base weight).
+      selector:
+        number:
+          min: 0.0
+          max: 5.0
+          step: 0.1
+    duration_minutes:
+      name: Duration (Minutes)
+      description: Required unless `expires_at` is set — time in minutes [1, 1440] until override automatically expires (mutually exclusive with `expires_at`).
+      selector:
+        number:
+          min: 1
+          max: 1440
+          step: 15
+          unit_of_measurement: minutes
+    expires_at:
+      name: Expires At
+      description: Required unless `duration_minutes` is set — local or ISO datetime expiration within 24 hours (mutually exclusive with `duration_minutes`).
+      selector:
+        datetime:
+    override_id:
+      name: Override ID
+      description: Optional caller-managed identifier for updating or clearing this specific override without disturbing others.
+      example: reading_living_room
+      selector:
+        text:
+    replace:
+      name: Replace Existing ID
+      description: If true, updates an existing override with the same override_id in place; if false, rejects collisions.
+      default: false
+      selector:
+        boolean:
+    reason:
+      name: Reason
+      description: Optional short description shown in diagnostics and dashboard cards.
+      example: Reading in drafty living room
+      selector:
+        text:
+
+clear_room_override:
+  name: Clear Room Sensing Override
+  description: Removes a room sensing override by caller-supplied override_id (or all overrides when clear_all is true). Calling without override_id or clear_all is a safe no-op.
+  target:
+    entity:
+      integration: hvac_fusion
+      domain: climate
+  fields:
+    override_id:
+      name: Override ID
+      description: Exact override_id to remove (leaves all other overrides untouched).
+      example: reading_living_room
+      selector:
+        text:
+    clear_all:
+      name: Clear All Overrides
+      description: Remove all active room overrides on the target space(s), including anonymous ones.
+      default: false
+      selector:
+        boolean:
