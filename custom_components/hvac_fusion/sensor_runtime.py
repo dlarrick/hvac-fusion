@@ -42,6 +42,7 @@ from .const import (
     CONF_ROOM_ID,
     CONF_SENSOR_KIND,
     CONF_SENSOR_OFFSET_F,
+    CONF_STANDBY,
     CONF_TEMP_SENSOR,
     CONF_TEMP_SENSORS,
     CONF_TYPE,
@@ -62,6 +63,7 @@ from .const import (
 )
 from .sensor_synthesis import (
     OccupancySensorReading,
+    RoomSensingOverride,
     SpaceTempSynthesis,
     TempSensorReading,
     synthesize_space_temperature,
@@ -334,34 +336,10 @@ class SpaceAndOutdoorSensorRuntime:
             return kind, raw_state == MediaPlayerState.PLAYING
         return kind, raw_state == STATE_ON
 
-    def synthesize_space_temp(
-        self,
-        space_conf: dict[str, Any],
-        *,
-        outdoor_temp: float | None = _UNSET,
-        now_utc: datetime | None = None,
-        update_state: bool = False,
-    ) -> SpaceTempSynthesis:
-        """Synthesize a space's comfort & physical temperatures from its curated sensor pool."""
-        now_ref = (
-            dt_util.as_utc(now_utc)
-            if now_utc is not None
-            else dt_util.as_utc(dt_util.utcnow())
-        )
-        if outdoor_temp is _UNSET:
-            eff_outdoor = self.resolve_outdoor_temp(
-                now_utc=now_ref, update_state=False
-            )[0]
-        else:
-            eff_outdoor = outdoor_temp
-
-        mini_split_entities: set[str] = {
-            str(e_conf[CONF_ENTITY_ID]).strip()
-            for e_conf in space_conf.get(CONF_EMITTERS, [])
-            if e_conf.get(CONF_TYPE) == EmitterConfigType.MINI_SPLIT.value
-            and e_conf.get(CONF_ENTITY_ID)
-        }
-
+    def _collect_raw_temp_entries(
+        self, space_conf: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Collect deduplicated curated temperature sensor config dicts for a space."""
         raw_temp_entries: list[dict[str, Any]] = []
         seen_temp_eids: set[str] = set()
 
@@ -405,9 +383,76 @@ class SpaceAndOutdoorSensorRuntime:
                     if eid not in seen_temp_eids:
                         seen_temp_eids.add(eid)
                         raw_temp_entries.append({CONF_ENTITY_ID: eid})
+        return raw_temp_entries
+
+    def get_space_room_metadata(
+        self, space_conf: dict[str, Any]
+    ) -> tuple[set[str], set[str]]:
+        """Return `(valid_room_ids, standby_room_ids)` configured for a space."""
+        valid_rooms: set[str] = set()
+        non_standby_rooms: set[str] = set()
+        standby_marked: set[str] = set()
+
+        for entry in self._collect_raw_temp_entries(space_conf):
+            eid = str(entry[CONF_ENTITY_ID]).strip()
+            if self.is_own_entity(eid):
+                continue
+            state = self.hass.states.get(eid)
+            attrs = (getattr(state, "attributes", None) or {}) if state else {}
+            friendly = attrs.get(ATTR_FRIENDLY_NAME)
+            room_id, _room_name = self.resolve_entity_room(
+                eid,
+                explicit_room_id=entry.get(CONF_ROOM_ID),
+                fallback_name=str(friendly) if friendly else None,
+            )
+            valid_rooms.add(room_id)
+            if bool(entry.get(CONF_STANDBY, False)):
+                standby_marked.add(room_id)
+            else:
+                non_standby_rooms.add(room_id)
+
+        # A room is standby only if all of its curated sensors are marked standby
+        standby_rooms = standby_marked - non_standby_rooms
+        return valid_rooms, standby_rooms
+
+    def synthesize_space_temp(
+        self,
+        space_conf: dict[str, Any],
+        *,
+        outdoor_temp: float | None = _UNSET,
+        now_utc: datetime | None = None,
+        update_state: bool = False,
+        room_overrides: tuple[RoomSensingOverride, ...]
+        | list[RoomSensingOverride] = (),
+        heat_to: float | None = None,
+        cool_to: float | None = None,
+        max_override_space_drift_f: float | None = None,
+    ) -> SpaceTempSynthesis:
+        """Synthesize a space's comfort & physical temperatures from its curated sensor pool."""
+        now_ref = (
+            dt_util.as_utc(now_utc)
+            if now_utc is not None
+            else dt_util.as_utc(dt_util.utcnow())
+        )
+        if outdoor_temp is _UNSET:
+            eff_outdoor = self.resolve_outdoor_temp(
+                now_utc=now_ref, update_state=False
+            )[0]
+        else:
+            eff_outdoor = outdoor_temp
+
+        mini_split_entities: set[str] = {
+            str(e_conf[CONF_ENTITY_ID]).strip()
+            for e_conf in space_conf.get(CONF_EMITTERS, [])
+            if e_conf.get(CONF_TYPE) == EmitterConfigType.MINI_SPLIT.value
+            and e_conf.get(CONF_ENTITY_ID)
+        }
+
+        raw_temp_entries = self._collect_raw_temp_entries(space_conf)
 
         temp_readings: list[TempSensorReading] = []
         room_base_weights: dict[str, float] = {}
+        room_standby_flags: dict[str, list[bool]] = {}
 
         for entry in raw_temp_entries:
             eid = str(entry[CONF_ENTITY_ID]).strip()
@@ -420,6 +465,9 @@ class SpaceAndOutdoorSensorRuntime:
                 eid,
                 explicit_room_id=entry.get(CONF_ROOM_ID),
                 fallback_name=str(friendly) if friendly else None,
+            )
+            room_standby_flags.setdefault(room_id, []).append(
+                bool(entry.get(CONF_STANDBY, False))
             )
 
             raw_kind = entry.get(CONF_SENSOR_KIND)
@@ -557,10 +605,18 @@ class SpaceAndOutdoorSensorRuntime:
                 )
             )
 
+        room_standby = {
+            rid: all(flags) for rid, flags in room_standby_flags.items() if flags
+        }
         return synthesize_space_temperature(
             temp_readings,
             occupancy_readings=occupancy_readings,
             room_base_weights=room_base_weights or None,
+            room_standby=room_standby or None,
+            room_overrides=room_overrides,
+            heat_to=heat_to,
+            cool_to=cool_to,
+            max_override_space_drift_f=max_override_space_drift_f,
             outdoor_temp_f=eff_outdoor,
             now_utc=now_ref,
         )

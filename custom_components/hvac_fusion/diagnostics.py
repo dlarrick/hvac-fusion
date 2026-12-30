@@ -8,8 +8,9 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ID
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_HEAT_PUMP_SAFETY_BAND_F, DOMAIN
+from .const import DEFAULT_HEAT_PUMP_SAFETY_BAND_F, DOMAIN, as_utc
 from .cost_tracker import estimate_space_recovery_rates
 
 
@@ -17,10 +18,24 @@ def collect_runtime_diagnostics(manager: Any) -> dict[str, Any]:
     """Collect live space synthesis, outdoor temp, recovery rates, and plan diagnostics."""
     spaces_synthesis: dict[str, Any] = {}
     space_temps: dict[str, float] = {}
+    space_room_overrides: dict[str, list[dict[str, Any]]] = {}
+    space_room_override_history: dict[str, list[dict[str, Any]]] = {}
+    now_utc = as_utc(dt_util.utcnow())
     for s_conf in manager.spaces_config:
         s_id = s_conf.get(CONF_ID)
         if not s_id:
             continue
+        ent = getattr(manager, "space_entities", {}).get(s_id)
+        if ent is not None and hasattr(ent, "get_active_room_overrides"):
+            active_ovs = ent.get_active_room_overrides(now_utc=now_utc)
+            if active_ovs:
+                space_room_overrides[s_id] = [
+                    ov.to_dict(now_utc=now_utc) for ov in active_ovs
+                ]
+        if ent is not None and hasattr(ent, "get_room_override_history"):
+            ov_hist = ent.get_room_override_history()
+            if ov_hist:
+                space_room_override_history[s_id] = ov_hist
         syn = manager.get_space_temp_synthesis(s_conf)
         spaces_synthesis[s_id] = syn.to_diagnostics_dict()
         if syn.comfort_temp is not None:
@@ -80,6 +95,8 @@ def collect_runtime_diagnostics(manager: Any) -> dict[str, Any]:
         "outdoor_src": outdoor_src,
         "outdoor_active_eid": outdoor_active_eid,
         "spaces_synthesis": spaces_synthesis,
+        "space_room_overrides": space_room_overrides,
+        "space_room_override_history": space_room_override_history,
         "plan_diag": plan_diag,
         "modeled_recovery_rates": modeled_recovery_rates,
         "last_plan": last_plan,
@@ -120,6 +137,8 @@ async def async_get_config_entry_diagnostics(
         "degree_days": manager.degree_days_summary,
         "emitter_compensation": dict(getattr(manager, "_emitter_compensation", {})),
         "modeled_recovery_rates": live["modeled_recovery_rates"],
+        "space_room_overrides": live["space_room_overrides"],
+        "space_room_override_history": live["space_room_override_history"],
         "plan_diagnostics": live["plan_diag"],
     }
     payload["space_temperature_synthesis"] = live["spaces_synthesis"]

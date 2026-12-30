@@ -59,6 +59,7 @@ from .const import (
     CONF_HYDRONIC_TYPE,
     CONF_LOAD_FACTOR,
     CONF_MAX_COMFORT_BOOST_F,
+    CONF_MAX_OVERRIDE_SPACE_DRIFT_F,
     CONF_NOMINAL_BTU,
     CONF_OCCUPANCY_SENSORS,
     CONF_OFFLINE,
@@ -95,12 +96,14 @@ from .const import (
     DEFAULT_HDD_BASE_TEMP_F,
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_MAX_COMFORT_BOOST_F,
+    DEFAULT_MAX_OVERRIDE_SPACE_DRIFT_F,
     DEFAULT_THERMAL_MASS,
     DOMAIN,
     MAX_CDD_BASE_TEMP_F,
     MAX_COMFORT_BOOST_LIMIT_F,
     MAX_FREEZE_PROTECTION_TEMP_F,
     MAX_HDD_BASE_TEMP_F,
+    MAX_OVERRIDE_SPACE_DRIFT_LIMIT_F,
     MIN_CDD_BASE_TEMP_F,
     MIN_FREEZE_PROTECTION_TEMP_F,
     MIN_HDD_BASE_TEMP_F,
@@ -889,6 +892,10 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                 self._options[CONF_MAX_COMFORT_BOOST_F] = float(
                     pol_sec[CONF_MAX_COMFORT_BOOST_F]
                 )
+            if CONF_MAX_OVERRIDE_SPACE_DRIFT_F in pol_sec:
+                self._options[CONF_MAX_OVERRIDE_SPACE_DRIFT_F] = float(
+                    pol_sec[CONF_MAX_OVERRIDE_SPACE_DRIFT_F]
+                )
             if CONF_EVALUATION_INTERVAL_MINUTES in pol_sec:
                 self._options[CONF_EVALUATION_INTERVAL_MINUTES] = int(
                     pol_sec[CONF_EVALUATION_INTERVAL_MINUTES]
@@ -997,6 +1004,13 @@ class HvacFusionOptionsFlowHandler(config_entries.OptionsFlowWithReload):
                             CONF_MAX_COMFORT_BOOST_F, DEFAULT_MAX_COMFORT_BOOST_F
                         ),
                     ): _num_box(0.0, MAX_COMFORT_BOOST_LIMIT_F, 0.5),
+                    vol.Optional(
+                        CONF_MAX_OVERRIDE_SPACE_DRIFT_F,
+                        default=self._options.get(
+                            CONF_MAX_OVERRIDE_SPACE_DRIFT_F,
+                            DEFAULT_MAX_OVERRIDE_SPACE_DRIFT_F,
+                        ),
+                    ): _num_box(0.0, MAX_OVERRIDE_SPACE_DRIFT_LIMIT_F, 0.5),
                     vol.Optional(
                         CONF_EVALUATION_INTERVAL_MINUTES,
                         default=self._options.get(

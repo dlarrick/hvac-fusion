@@ -39,6 +39,10 @@ from .const import (
     EMITTER_OFF_OUTDOOR_COUPLING_K,
     EMITTER_OFF_UNKNOWN_OUTDOOR_BIAS_F,
     EMITTER_ON_PURGE_DURATION,
+    MAX_PLAUSIBLE_INDOOR_TEMP_F,
+    MAX_ROOM_OVERRIDE_WEIGHT,
+    MIN_PLAUSIBLE_INDOOR_TEMP_F,
+    MIN_ROOM_OVERRIDE_WEIGHT,
     OCCUPANCY_CONTRADICTION_THRESHOLD,
     OCCUPANCY_DECAY_DURATION,
     OCCUPANCY_GRACE_OFF_DURATION,
@@ -49,14 +53,20 @@ from .const import (
     OCCUPANCY_RAMP_UP_OCCUPANCY,
     OCCUPANCY_RAMP_UP_PRESENCE,
     OCCUPANCY_SUPPLEMENTAL_CAP,
+    OCCUPIED_SELECTOR_THRESHOLD,
     OUTLIER_MEDIAN_DEVIATION_F,
+    OVERRIDE_SPACE_DRIFT_OPPOSITE_MARGIN_F,
+    OVERRIDE_SPACE_DRIFT_TAPER_F,
     ROOM_SPATIAL_SIGMA_FLOOR_F,
     SENSOR_MAX_STALE_AGE,
     SENSOR_STALE_AFTER,
     SYNTHESIS_DEGRADED_UNCERTAINTY_F,
     OccupancySensorKind,
+    RoomOccupancyOverride,
+    RoomSelector,
     TempSensorKind,
     as_utc,
+    parse_finite_float,
 )
 
 # Base symmetric sensor accuracy (sigma in °F) when fresh and actively reading room air
@@ -135,6 +145,214 @@ class EvaluatedTempSensor:
 
 
 @dataclass(frozen=True, slots=True)
+class RoomSensingOverride:
+    """Ephemeral, TTL-bounded room occupancy/weight override rule for comfort synthesis."""
+
+    rooms: tuple[str, ...]
+    expires_at_utc: datetime
+    occupancy: RoomOccupancyOverride | None = None
+    weight: float | None = None
+    override_id: str | None = None
+    reason: str | None = None
+    created_at_utc: datetime | None = None
+
+    def is_active_at(self, now_utc: datetime) -> bool:
+        """Return True if this override has not expired at `now_utc`."""
+        return as_utc(now_utc) < as_utc(self.expires_at_utc)
+
+    def remaining_minutes_at(self, now_utc: datetime) -> int:
+        """Return ceiling minutes remaining until expiry (0 when expired)."""
+        rem_sec = (as_utc(self.expires_at_utc) - as_utc(now_utc)).total_seconds()
+        return max(0, math.ceil(rem_sec / 60.0))
+
+    def to_dict(self, now_utc: datetime | None = None) -> dict[str, Any]:
+        """Serialize for entity attributes, diagnostics, and RestoreEntity persistence."""
+        out: dict[str, Any] = {
+            "override_id": self.override_id,
+            "rooms": list(self.rooms),
+            "occupancy": self.occupancy.value if self.occupancy is not None else None,
+            "weight": round(self.weight, 3) if self.weight is not None else None,
+            "expires_at": as_utc(self.expires_at_utc).isoformat(),
+            "reason": self.reason,
+        }
+        if self.created_at_utc is not None:
+            out["created_at"] = as_utc(self.created_at_utc).isoformat()
+        if now_utc is not None:
+            out["remaining_minutes"] = self.remaining_minutes_at(now_utc)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RoomSensingOverride | None:
+        """Deserialize from persisted RestoreEntity dict, returning None if malformed."""
+        if not isinstance(data, dict):
+            return None
+        raw_rooms = data.get("rooms")
+        if not isinstance(raw_rooms, (list, tuple)) or not raw_rooms:
+            return None
+        rooms = tuple(str(r).strip() for r in raw_rooms if str(r).strip())
+        if not rooms:
+            return None
+
+        raw_exp = data.get("expires_at")
+        if not isinstance(raw_exp, str) or not raw_exp.strip():
+            return None
+        try:
+            exp_dt = as_utc(datetime.fromisoformat(raw_exp))
+        except ValueError:
+            return None
+
+        occ: RoomOccupancyOverride | None = None
+        raw_occ = data.get("occupancy")
+        if raw_occ is not None:
+            try:
+                occ = RoomOccupancyOverride(str(raw_occ).strip().lower())
+            except ValueError:
+                return None
+
+        weight: float | None = None
+        raw_weight = data.get("weight")
+        if raw_weight is not None:
+            parsed_w = parse_finite_float(raw_weight)
+            if parsed_w is None or not (
+                MIN_ROOM_OVERRIDE_WEIGHT <= parsed_w <= MAX_ROOM_OVERRIDE_WEIGHT
+            ):
+                return None
+            weight = float(parsed_w)
+
+        created_dt: datetime | None = None
+        raw_created = data.get("created_at")
+        if isinstance(raw_created, str) and raw_created.strip():
+            try:
+                created_dt = as_utc(datetime.fromisoformat(raw_created))
+            except ValueError:
+                created_dt = None
+
+        raw_oid = data.get("override_id")
+        oid = (
+            str(raw_oid).strip()
+            if isinstance(raw_oid, str) and raw_oid.strip()
+            else None
+        )
+        raw_reason = data.get("reason")
+        reason = (
+            str(raw_reason).strip()
+            if isinstance(raw_reason, str) and raw_reason.strip()
+            else None
+        )
+        return cls(
+            rooms=rooms,
+            expires_at_utc=exp_dt,
+            occupancy=occ,
+            weight=weight,
+            override_id=oid,
+            reason=reason,
+            created_at_utc=created_dt,
+        )
+
+
+_FLOATING_SELECTOR_VALUES = frozenset(s.value for s in RoomSelector)
+_OCCUPANCY_STATE_SELECTORS = frozenset(
+    {RoomSelector.OCCUPIED.value, RoomSelector.UNOCCUPIED.value}
+)
+
+
+def validate_room_override_spec(
+    raw_rooms: str | Sequence[str],
+    *,
+    occupancy: RoomOccupancyOverride | str | None = None,
+    weight: float | None = None,
+    valid_room_ids: set[str] | None = None,
+    standby_room_ids: set[str] | None = None,
+) -> tuple[tuple[str, ...], RoomOccupancyOverride | None, float | None]:
+    """Validate and normalize `(rooms, occupancy, weight)` for a room sensing override.
+
+    Raises `ValueError` on any invalid selector, cyclic occupancy override on
+    `occupied`/`unoccupied`, unknown explicit room_id, out-of-range weight, or no-op.
+    """
+    if isinstance(raw_rooms, str):
+        items = [raw_rooms]
+    elif isinstance(raw_rooms, Sequence):
+        items = list(raw_rooms)
+    else:
+        raise ValueError(
+            "'rooms' must be a room ID, selector, or list of room IDs/selectors."
+        )
+
+    rooms_list: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("Every entry in 'rooms' must be a non-empty string.")
+        token = raw.strip()
+        lower_tok = token.lower()
+        normalized = lower_tok if lower_tok in _FLOATING_SELECTOR_VALUES else token
+        if normalized not in seen:
+            seen.add(normalized)
+            rooms_list.append(normalized)
+
+    if not rooms_list:
+        raise ValueError("'rooms' must specify at least one room ID or selector.")
+
+    if valid_room_ids is not None:
+        unknown = [
+            r
+            for r in rooms_list
+            if r not in _FLOATING_SELECTOR_VALUES and r not in valid_room_ids
+        ]
+        if unknown:
+            raise ValueError(
+                f"Unknown room_id(s) {unknown}; valid rooms: {sorted(valid_room_ids)}, "
+                f"selectors: {sorted(_FLOATING_SELECTOR_VALUES)}."
+            )
+
+    parsed_occ: RoomOccupancyOverride | None = None
+    if occupancy is not None:
+        if isinstance(occupancy, RoomOccupancyOverride):
+            parsed_occ = occupancy
+        elif isinstance(occupancy, str) and occupancy.strip():
+            try:
+                parsed_occ = RoomOccupancyOverride(occupancy.strip().lower())
+            except ValueError as err:
+                raise ValueError(
+                    f"Invalid occupancy override {occupancy!r}; must be one of "
+                    f"{[o.value for o in RoomOccupancyOverride]}."
+                ) from err
+        else:
+            raise ValueError(
+                f"Invalid occupancy override {occupancy!r}; must be one of "
+                f"{[o.value for o in RoomOccupancyOverride]}."
+            )
+
+    if parsed_occ is not None and any(
+        r in _OCCUPANCY_STATE_SELECTORS for r in rooms_list
+    ):
+        raise ValueError(
+            "Cannot override 'occupancy' when targeting floating 'occupied' or 'unoccupied' "
+            "selectors; those selectors accept 'weight' overrides only."
+        )
+
+    parsed_weight: float | None = None
+    if weight is not None:
+        w = parse_finite_float(weight)
+        if w is None or not (MIN_ROOM_OVERRIDE_WEIGHT <= w <= MAX_ROOM_OVERRIDE_WEIGHT):
+            raise ValueError(
+                f"'weight' ({weight!r}) must be a finite number within "
+                f"[{MIN_ROOM_OVERRIDE_WEIGHT}, {MAX_ROOM_OVERRIDE_WEIGHT}]."
+            )
+        parsed_weight = float(w)
+
+    targets_standby = RoomSelector.STANDBY.value in rooms_list or (
+        standby_room_ids is not None and any(r in standby_room_ids for r in rooms_list)
+    )
+    if parsed_occ is None and parsed_weight is None and not targets_standby:
+        raise ValueError(
+            "Room override must specify 'occupancy', 'weight', or target a standby room."
+        )
+
+    return tuple(rooms_list), parsed_occ, parsed_weight
+
+
+@dataclass(frozen=True, slots=True)
 class RoomTempSynthesis:
     """Stage-1 synthesized room temperature, directional bounds, and occupancy."""
 
@@ -155,6 +373,10 @@ class RoomTempSynthesis:
     physical_weight_share: float
     degraded: bool
     has_occupancy_sensors: bool = False
+    is_standby: bool = False
+    standby_activated: bool = False
+    occupancy_override: RoomOccupancyOverride | None = None
+    weight_override: float | None = None
     sensors: tuple[EvaluatedTempSensor, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
@@ -178,6 +400,18 @@ class RoomTempSynthesis:
             "physical_weight_share": round(self.physical_weight_share, 3),
             "degraded": self.degraded,
             "has_occupancy_sensors": self.has_occupancy_sensors,
+            "is_standby": self.is_standby,
+            "standby_activated": self.standby_activated,
+            "occupancy_override": (
+                self.occupancy_override.value
+                if self.occupancy_override is not None
+                else None
+            ),
+            "weight_override": (
+                round(self.weight_override, 3)
+                if self.weight_override is not None
+                else None
+            ),
             "sensors": [
                 {
                     **s.to_dict(),
@@ -200,6 +434,9 @@ class SpaceTempSynthesis:
     temp_uncertainty_f: float | None
     is_degraded: bool
     rooms: dict[str, RoomTempSynthesis] = field(default_factory=dict)
+    deadband_clip_note: str | None = None
+    all_excluded_fallback: bool = False
+    coldest_room_id: str | None = None
 
     def to_diagnostics_dict(self) -> dict[str, Any]:
         """Serialize for HA Diagnostics and Tier-4 MCP snapshots."""
@@ -224,6 +461,9 @@ class SpaceTempSynthesis:
                 else None
             ),
             "is_degraded": self.is_degraded,
+            "deadband_clip_note": self.deadband_clip_note,
+            "all_excluded_fallback": self.all_excluded_fallback,
+            "coldest_room_id": self.coldest_room_id,
             "rooms": {rid: r.to_dict() for rid, r in self.rooms.items()},
         }
 
@@ -231,7 +471,7 @@ class SpaceTempSynthesis:
         """Return grouped-by-room sensor contribution rows for dashboard display."""
         rooms_sorted = sorted(
             self.rooms.values(),
-            key=lambda r: (-r.comfort_weight_share, r.room_name.lower()),
+            key=lambda r: (-r.comfort_weight_share, r.is_standby, r.room_name.lower()),
         )
         result: list[dict[str, Any]] = []
         for room in rooms_sorted:
@@ -254,6 +494,18 @@ class SpaceTempSynthesis:
                     "contradiction": room.contradiction,
                     "degraded": room.degraded,
                     "has_occupancy_sensors": room.has_occupancy_sensors,
+                    "is_standby": room.is_standby,
+                    "standby_activated": room.standby_activated,
+                    "occupancy_override": (
+                        room.occupancy_override.value
+                        if room.occupancy_override is not None
+                        else None
+                    ),
+                    "weight_override": (
+                        round(room.weight_override, 2)
+                        if room.weight_override is not None
+                        else None
+                    ),
                     "sensors": [
                         {
                             "entity_id": s.entity_id,
@@ -300,6 +552,12 @@ def _evaluate_single_temp_sensor(
         return None
     offset = reading.offset_f if math.isfinite(reading.offset_f) else 0.0
     t_cal = float(reading.temp_f) + float(offset)
+    if not (
+        MIN_PLAUSIBLE_INDOOR_TEMP_F <= reading.temp_f <= MAX_PLAUSIBLE_INDOOR_TEMP_F
+        and MIN_PLAUSIBLE_INDOOR_TEMP_F <= t_cal <= MAX_PLAUSIBLE_INDOOR_TEMP_F
+    ):
+        # Reject physically implausible sensor faults (e.g. DS18B20 185°F or -40°F)
+        return None
 
     stale_extra = 0.0
     if reading.last_reported_utc is not None:
@@ -491,12 +749,18 @@ def synthesize_space_temperature(
     *,
     occupancy_readings: Sequence[OccupancySensorReading] = (),
     room_base_weights: dict[str, float] | None = None,
+    room_standby: dict[str, bool] | None = None,
+    room_overrides: Sequence[RoomSensingOverride] = (),
+    heat_to: float | None = None,
+    cool_to: float | None = None,
+    max_override_space_drift_f: float | None = None,
     outdoor_temp_f: float | None = None,
     now_utc: datetime | None = None,
 ) -> SpaceTempSynthesis:
     """Execute two-stage `Sensors -> Room -> Space` deterministic temperature synthesis."""
     now_ref = _as_utc(now_utc) if now_utc is not None else datetime.now(UTC)
     weights_map = room_base_weights or {}
+    standby_map = room_standby or {}
 
     # Group temperature and occupancy readings by room_id (HA Area ID or explicit/implicit island)
     temps_by_room: dict[str, list[TempSensorReading]] = {}
@@ -619,10 +883,15 @@ def synthesize_space_temperature(
             "neg_err_f": room_neg_err,
             "pos_err_f": room_pos_err,
             "base_weight": base_weight,
+            "measurement_quality": measurement_quality,
+            "is_standby": bool(standby_map.get(room_id, False)),
+            "standby_activated": False,
             "occupied_certainty": occ_cert,
             "unoccupied_certainty": unocc_cert,
             "contradiction": contradiction,
             "occupancy_factor": occ_factor,
+            "occupancy_override": None,
+            "weight_override": None,
             "degraded": round(max(room_neg_err, room_pos_err), 2)
             > SYNTHESIS_DEGRADED_UNCERTAINTY_F,
             "has_occupancy_sensors": bool(room_occ_readings),
@@ -639,18 +908,200 @@ def synthesize_space_temperature(
             rooms={},
         )
 
+    # Misconfig fail-safe: if every room is flagged standby, treat all as non-standby
+    if all(info["is_standby"] for info in stage1_rooms.values()):
+        for info in stage1_rooms.values():
+            info["is_standby"] = False
+
+    # Filter & chronologically order active (unexpired) room overrides
+    epoch_min = datetime.min.replace(tzinfo=UTC)
+    active_overrides: list[tuple[int, RoomSensingOverride]] = sorted(
+        (
+            (idx, ov)
+            for idx, ov in enumerate(room_overrides)
+            if ov.is_active_at(now_ref)
+        ),
+        key=lambda pair: (
+            _as_utc(pair[1].created_at_utc)
+            if pair[1].created_at_utc is not None
+            else epoch_min,
+            pair[0],
+        ),
+    )
+
+    # Pass 1A: Determine standby activation (never wake standby if rule sets weight == 0.0)
+    # and resolve Tier-2 explicit weight overrides so `coldest` skips explicitly muted rooms.
+    explicit_weight_by_room: dict[str, float] = {}
+    for _idx, ov in active_overrides:
+        targets = set(ov.rooms)
+        targets_standby_group = RoomSelector.STANDBY.value in targets
+        for rid, info in stage1_rooms.items():
+            if info["is_standby"] and (targets_standby_group or rid in targets):
+                if ov.weight is None or ov.weight > 0.0:
+                    info["standby_activated"] = True
+            if rid in targets and ov.weight is not None:
+                explicit_weight_by_room[rid] = ov.weight
+
+    # Determine floating `coldest` healthy participating & unmuted room (Stage-1 temp_f only)
+    healthy_participating = [
+        (info["temp_f"], rid)
+        for rid, info in stage1_rooms.items()
+        if (not info["is_standby"] or info["standby_activated"])
+        and not info["degraded"]
+        and explicit_weight_by_room.get(rid, info["base_weight"]) > 0.0
+    ]
+    coldest_room_id: str | None = (
+        min(healthy_participating)[1] if healthy_participating else None
+    )
+
+    # Track per-room winning `(tier, order_rank)` independently for occupancy and weight
+    occ_winner: dict[str, tuple[int, int]] = {}
+    weight_winner: dict[str, tuple[int, int]] = {}
+
+    def _apply_field_override(
+        rid: str,
+        *,
+        tier: int,
+        order_rank: int,
+        occ: RoomOccupancyOverride | None,
+        weight: float | None,
+    ) -> None:
+        key = (tier, order_rank)
+        if occ is not None and key >= occ_winner.get(rid, (-1, -1)):
+            occ_winner[rid] = key
+            stage1_rooms[rid]["occupancy_override"] = occ
+        if weight is not None and key >= weight_winner.get(rid, (-1, -1)):
+            weight_winner[rid] = key
+            stage1_rooms[rid]["weight_override"] = weight
+
+    # Pass 1B: Apply `all` (tier 0), `standby` / `coldest` (tier 1), and explicit room_id (tier 2)
+    for order_rank, (_orig_idx, ov) in enumerate(active_overrides):
+        for target in ov.rooms:
+            if target == RoomSelector.ALL.value:
+                for rid, info in stage1_rooms.items():
+                    if not info["is_standby"]:
+                        _apply_field_override(
+                            rid,
+                            tier=0,
+                            order_rank=order_rank,
+                            occ=ov.occupancy,
+                            weight=ov.weight,
+                        )
+            elif target == RoomSelector.STANDBY.value:
+                for rid, info in stage1_rooms.items():
+                    if info["is_standby"]:
+                        _apply_field_override(
+                            rid,
+                            tier=1,
+                            order_rank=order_rank,
+                            occ=ov.occupancy,
+                            weight=ov.weight,
+                        )
+            elif target == RoomSelector.COLDEST.value:
+                if coldest_room_id is not None:
+                    _apply_field_override(
+                        coldest_room_id,
+                        tier=1,
+                        order_rank=order_rank,
+                        occ=ov.occupancy,
+                        weight=ov.weight,
+                    )
+            elif target in stage1_rooms:
+                _apply_field_override(
+                    target,
+                    tier=2,
+                    order_rank=order_rank,
+                    occ=ov.occupancy,
+                    weight=ov.weight,
+                )
+
+    # Materialize post-Pass-1 occupancy certainties and occupancy_factor
+    for rid, info in stage1_rooms.items():
+        occ_ov = info["occupancy_override"]
+        if occ_ov == RoomOccupancyOverride.OCCUPIED:
+            info["occupied_certainty"] = 100.0
+            info["unoccupied_certainty"] = 0.0
+            info["contradiction"] = False
+        elif occ_ov == RoomOccupancyOverride.UNOCCUPIED:
+            info["occupied_certainty"] = 0.0
+            info["unoccupied_certainty"] = 100.0
+            info["contradiction"] = False
+        elif occ_ov == RoomOccupancyOverride.NEUTRAL:
+            info["occupied_certainty"] = 0.0
+            info["unoccupied_certainty"] = 0.0
+            info["contradiction"] = False
+
+        if occ_ov is not None:
+            info["occupancy_factor"] = compute_occupancy_relevance_factor(
+                info["occupied_certainty"],
+                info["unoccupied_certainty"],
+                contradiction=info["contradiction"],
+                measurement_quality=info["measurement_quality"],
+            )
+
+    # Pass 2: Floating `occupied` / `unoccupied` selectors (weight-only, acyclic)
+    for order_rank, (_orig_idx, ov) in enumerate(active_overrides):
+        if ov.weight is None:
+            continue
+        for target in ov.rooms:
+            if target == RoomSelector.OCCUPIED.value:
+                for rid, info in stage1_rooms.items():
+                    if (
+                        (not info["is_standby"] or info["standby_activated"])
+                        and not info["contradiction"]
+                        and info["occupied_certainty"] >= OCCUPIED_SELECTOR_THRESHOLD
+                    ):
+                        _apply_field_override(
+                            rid,
+                            tier=1,
+                            order_rank=order_rank,
+                            occ=None,
+                            weight=ov.weight,
+                        )
+            elif target == RoomSelector.UNOCCUPIED.value:
+                for rid, info in stage1_rooms.items():
+                    if (
+                        (not info["is_standby"] or info["standby_activated"])
+                        and not info["contradiction"]
+                        and info["unoccupied_certainty"] >= OCCUPIED_SELECTOR_THRESHOLD
+                    ):
+                        _apply_field_override(
+                            rid,
+                            tier=1,
+                            order_rank=order_rank,
+                            occ=None,
+                            weight=ov.weight,
+                        )
+
     # Stage 2: Across-room space synthesis (strict 1-vote precision cap per room)
     comfort_weights: dict[str, float] = {}
     physical_weights: dict[str, float] = {}
     for room_id, info in stage1_rooms.items():
         eff_p = 1.0 / (info["effective_sigma_f"] ** 2)
-        physical_weights[room_id] = info["base_weight"] * eff_p
-        comfort_weights[room_id] = (
-            info["base_weight"] * info["occupancy_factor"] * eff_p
+        physical_weights[room_id] = (
+            0.0 if info["is_standby"] else info["base_weight"] * eff_p
         )
+        if info["is_standby"] and not info["standby_activated"]:
+            eff_comfort_bw = 0.0
+        elif info["weight_override"] is not None:
+            eff_comfort_bw = info["weight_override"]
+        else:
+            eff_comfort_bw = info["base_weight"]
+        comfort_weights[room_id] = eff_comfort_bw * info["occupancy_factor"] * eff_p
 
-    total_comfort_w = sum(comfort_weights.values())
     total_physical_w = sum(physical_weights.values())
+    if total_physical_w <= 0.0:
+        for room_id, info in stage1_rooms.items():
+            eff_p = 1.0 / (info["effective_sigma_f"] ** 2)
+            physical_weights[room_id] = info["base_weight"] * eff_p
+        total_physical_w = sum(physical_weights.values())
+
+    all_excluded_fallback = False
+    total_comfort_w = sum(comfort_weights.values())
+    if total_comfort_w <= 0.0:
+        all_excluded_fallback = True
+        comfort_weights = dict(physical_weights)
+        total_comfort_w = sum(comfort_weights.values())
 
     comfort_temp = (
         sum(comfort_weights[rid] * stage1_rooms[rid]["temp_f"] for rid in stage1_rooms)
@@ -660,19 +1111,107 @@ def synthesize_space_temperature(
         sum(physical_weights[rid] * stage1_rooms[rid]["temp_f"] for rid in stage1_rooms)
         / total_physical_w
     )
-    space_neg_err = (
-        sum(
-            comfort_weights[rid] * stage1_rooms[rid]["neg_err_f"]
-            for rid in stage1_rooms
+
+    # Symmetric space-average drift limit when active overrides pull comfort_temp into heating/cooling demand
+    clamp_alpha = 0.0
+    deadband_clip_note: str | None = None
+    if (
+        active_overrides
+        and max_override_space_drift_f is not None
+        and math.isfinite(max_override_space_drift_f)
+        and max_override_space_drift_f > 0.0
+    ):
+        if (
+            heat_to is not None
+            and comfort_temp < physical_temp
+            and comfort_temp <= heat_to + OVERRIDE_SPACE_DRIFT_TAPER_F
+        ):
+            raw_ceil = heat_to + max_override_space_drift_f
+            t_ceil = raw_ceil
+            if cool_to is not None:
+                deadband_ceil = max(
+                    heat_to, cool_to - OVERRIDE_SPACE_DRIFT_OPPOSITE_MARGIN_F
+                )
+                if deadband_ceil < raw_ceil:
+                    deadband_clip_note = (
+                        f"Tight HEAT_COOL deadband ({heat_to:.1f}–{cool_to:.1f}°F) clipped "
+                        f"max_override_space_drift_f from {max_override_space_drift_f:.1f}°F to "
+                        f"{deadband_ceil - heat_to:.1f}°F."
+                    )
+                    t_ceil = deadband_ceil
+            taper = min(OVERRIDE_SPACE_DRIFT_TAPER_F, max(0.0, t_ceil - heat_to))
+            t_taper_start = t_ceil - taper
+            if (taper > 0.0 and physical_temp > t_taper_start) or (
+                taper == 0.0 and physical_temp >= t_ceil
+            ):
+                clamp_alpha = (
+                    _clamp((physical_temp - t_taper_start) / taper, 0.0, 1.0)
+                    if taper > 0.0
+                    else 1.0
+                )
+                clamp_target = (
+                    min(physical_temp, cool_to - OVERRIDE_SPACE_DRIFT_OPPOSITE_MARGIN_F)
+                    if cool_to is not None
+                    else physical_temp
+                )
+                clamp_target = max(comfort_temp, clamp_target)
+                comfort_temp = comfort_temp + clamp_alpha * (
+                    clamp_target - comfort_temp
+                )
+        elif (
+            cool_to is not None
+            and comfort_temp > physical_temp
+            and comfort_temp >= cool_to - OVERRIDE_SPACE_DRIFT_TAPER_F
+        ):
+            raw_floor = cool_to - max_override_space_drift_f
+            t_floor = raw_floor
+            if heat_to is not None:
+                deadband_floor = min(
+                    cool_to, heat_to + OVERRIDE_SPACE_DRIFT_OPPOSITE_MARGIN_F
+                )
+                if deadband_floor > raw_floor:
+                    deadband_clip_note = (
+                        f"Tight HEAT_COOL deadband ({heat_to:.1f}–{cool_to:.1f}°F) clipped "
+                        f"max_override_space_drift_f from {max_override_space_drift_f:.1f}°F to "
+                        f"{cool_to - deadband_floor:.1f}°F."
+                    )
+                    t_floor = deadband_floor
+            taper = min(OVERRIDE_SPACE_DRIFT_TAPER_F, max(0.0, cool_to - t_floor))
+            t_taper_start = t_floor + taper
+            if (taper > 0.0 and physical_temp < t_taper_start) or (
+                taper == 0.0 and physical_temp <= t_floor
+            ):
+                clamp_alpha = (
+                    _clamp((t_taper_start - physical_temp) / taper, 0.0, 1.0)
+                    if taper > 0.0
+                    else 1.0
+                )
+                clamp_target = (
+                    max(physical_temp, heat_to + OVERRIDE_SPACE_DRIFT_OPPOSITE_MARGIN_F)
+                    if heat_to is not None
+                    else physical_temp
+                )
+                clamp_target = min(comfort_temp, clamp_target)
+                comfort_temp = comfort_temp + clamp_alpha * (
+                    clamp_target - comfort_temp
+                )
+
+    # Blend normalized comfort & physical weights by clamp_alpha so error bars & UI shares stay consistent
+    eff_comfort_shares: dict[str, float] = {}
+    for rid in stage1_rooms:
+        c_share = comfort_weights[rid] / total_comfort_w
+        p_share = physical_weights[rid] / total_physical_w
+        eff_comfort_shares[rid] = (
+            (1.0 - clamp_alpha) * c_share + clamp_alpha * p_share
+            if clamp_alpha > 0.0
+            else c_share
         )
-        / total_comfort_w
+
+    space_neg_err = sum(
+        eff_comfort_shares[rid] * stage1_rooms[rid]["neg_err_f"] for rid in stage1_rooms
     )
-    space_pos_err = (
-        sum(
-            comfort_weights[rid] * stage1_rooms[rid]["pos_err_f"]
-            for rid in stage1_rooms
-        )
-        / total_comfort_w
+    space_pos_err = sum(
+        eff_comfort_shares[rid] * stage1_rooms[rid]["pos_err_f"] for rid in stage1_rooms
     )
     temp_confidence_range = (
         round(comfort_temp - space_neg_err, 2),
@@ -700,10 +1239,14 @@ def synthesize_space_temperature(
             unoccupied_certainty=info["unoccupied_certainty"],
             contradiction=info["contradiction"],
             occupancy_factor=info["occupancy_factor"],
-            comfort_weight_share=comfort_weights[room_id] / total_comfort_w,
+            comfort_weight_share=eff_comfort_shares[room_id],
             physical_weight_share=physical_weights[room_id] / total_physical_w,
             degraded=info["degraded"],
             has_occupancy_sensors=info["has_occupancy_sensors"],
+            is_standby=info["is_standby"],
+            standby_activated=info["standby_activated"],
+            occupancy_override=info["occupancy_override"],
+            weight_override=info["weight_override"],
             sensors=info["sensors"],
         )
 
@@ -714,4 +1257,7 @@ def synthesize_space_temperature(
         temp_uncertainty_f=temp_uncertainty_f,
         is_degraded=is_degraded,
         rooms=rooms_out,
+        deadband_clip_note=deadband_clip_note,
+        all_excluded_fallback=all_excluded_fallback,
+        coldest_room_id=coldest_room_id,
     )

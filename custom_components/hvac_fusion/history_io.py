@@ -47,6 +47,7 @@ _CLIMATE_ATTRS: tuple[str, ...] = (
     "rapid_recovery",
     "supplemental_active",
     "current_boost",
+    "room_overrides",
     "window_open",
     "hp_load_fraction",
 )

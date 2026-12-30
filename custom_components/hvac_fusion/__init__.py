@@ -55,6 +55,7 @@ from .const import (
     CONF_HDD_BASE_TEMP_F,
     CONF_HEAT_PUMP_SAFETY_BAND_F,
     CONF_MAX_COMFORT_BOOST_F,
+    CONF_MAX_OVERRIDE_SPACE_DRIFT_F,
     CONF_OIL_COST_PER_GAL,
     CONF_OIL_RATE_SENSOR,
     CONF_PRESETS,
@@ -75,12 +76,14 @@ from .const import (
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_HEAT_TO,
     DEFAULT_MAX_COMFORT_BOOST_F,
+    DEFAULT_MAX_OVERRIDE_SPACE_DRIFT_F,
     DEFAULT_PROFILES_BASE_URL,
     DOMAIN,
     MAX_CDD_BASE_TEMP_F,
     MAX_COMFORT_BOOST_LIMIT_F,
     MAX_FREEZE_PROTECTION_TEMP_F,
     MAX_HDD_BASE_TEMP_F,
+    MAX_OVERRIDE_SPACE_DRIFT_LIMIT_F,
     MIN_CDD_BASE_TEMP_F,
     MIN_FREEZE_PROTECTION_TEMP_F,
     MIN_HDD_BASE_TEMP_F,
@@ -136,6 +139,16 @@ class HvacFusionManager:
             max(0.0, min(MAX_COMFORT_BOOST_LIMIT_F, raw_max_boost))
             if raw_max_boost is not None and math.isfinite(raw_max_boost)
             else DEFAULT_MAX_COMFORT_BOOST_F
+        )
+        raw_max_drift = safe_float(
+            conf.get(CONF_MAX_OVERRIDE_SPACE_DRIFT_F),
+            DEFAULT_MAX_OVERRIDE_SPACE_DRIFT_F,
+            CONF_MAX_OVERRIDE_SPACE_DRIFT_F,
+        )
+        self.max_override_space_drift_f: float = (
+            max(0.0, min(MAX_OVERRIDE_SPACE_DRIFT_LIMIT_F, raw_max_drift))
+            if raw_max_drift is not None and math.isfinite(raw_max_drift)
+            else DEFAULT_MAX_OVERRIDE_SPACE_DRIFT_F
         )
         self._cycling_state: dict[str, bool] = {}
         self._cycling_logged: set[str] = set()
@@ -759,6 +772,12 @@ class HvacFusionManager:
             entity_id, state, explicit_kind=explicit_kind
         )
 
+    def get_space_room_metadata(
+        self, space_conf: dict[str, Any]
+    ) -> tuple[set[str], set[str]]:
+        """Return `(valid_room_ids, standby_room_ids)` configured for a space."""
+        return self._sensor_runtime.get_space_room_metadata(space_conf)
+
     def synthesize_space_temp(
         self,
         space_conf: dict[str, Any],
@@ -768,22 +787,46 @@ class HvacFusionManager:
         update_state: bool = False,
     ) -> SpaceTempSynthesis:
         """Synthesize a space's comfort & physical temperatures from its curated sensor pool."""
-        return self._sensor_runtime.synthesize_space_temp(
+        s_id = space_conf.get(CONF_ID)
+        entity = self.space_entities.get(s_id) if isinstance(s_id, str) else None
+        active_overrides: tuple[Any, ...] = ()
+        heat_to: float | None = None
+        cool_to: float | None = None
+        if entity is not None:
+            if hasattr(entity, "get_active_room_overrides"):
+                active_overrides = entity.get_active_room_overrides(now_utc=now_utc)
+            if hasattr(entity, "get_comfort_bounds"):
+                heat_to, cool_to = entity.get_comfort_bounds()
+        syn = self._sensor_runtime.synthesize_space_temp(
             space_conf,
             outdoor_temp=outdoor_temp,
             now_utc=now_utc,
             update_state=update_state,
+            room_overrides=active_overrides,
+            heat_to=heat_to,
+            cool_to=cool_to,
+            max_override_space_drift_f=self.max_override_space_drift_f,
         )
+        if (
+            update_state
+            and entity is not None
+            and hasattr(entity, "record_deadband_clip_note")
+        ):
+            entity.record_deadband_clip_note(syn.deadband_clip_note, now_utc=now_utc)
+        return syn
 
     def get_space_temp_synthesis(
         self, space_conf: dict[str, Any]
     ) -> SpaceTempSynthesis:
         """Return the latest cached synthesis for a space, or evaluate read-only on demand."""
-        return self._sensor_runtime.get_space_temp_synthesis(space_conf)
+        s_id = space_conf.get(CONF_ID)
+        if isinstance(s_id, str) and s_id in self._space_temp_syntheses:
+            return self._space_temp_syntheses[s_id]
+        return self.synthesize_space_temp(space_conf, update_state=False)
 
     def get_space_current_temp(self, space_conf: dict[str, Any]) -> float | None:
         """Return the synthesized comfort temperature (°F) for a space, or None."""
-        return self._sensor_runtime.get_space_current_temp(space_conf)
+        return self.synthesize_space_temp(space_conf, update_state=False).comfort_temp
 
     def get_space_window_open(self, space_conf: dict[str, Any]) -> bool:
         """Return True if the space's window/door sensor is open."""

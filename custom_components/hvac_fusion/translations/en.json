@@ -92,6 +92,7 @@
               "freeze_protection_temp_f": "Space Freeze-Protection Threshold (°F)"
             },
             "data_description": {
+              "heat_pump_safety_band_f": "Safety offset (°F) applied to outdoor temperature vs. heat pumps' declared minimum operating temperature, especially important for non-local outdoor temperature sensors.",
               "freeze_protection_temp_f": "If any space drops below this temperature, call for heat on all available safe online emitters regardless of schedule (even Off) or open-window pause. Inactive in Dry-Run mode; set to 0 to disable."
             }
           },
@@ -102,12 +103,16 @@
               "control_enabled": "Enable Physical Control (Uncheck for Dry-Run mode)",
               "cycling_band_deg": "Setpoint Cycling Band (°F)",
               "max_comfort_boost_f": "Max Comfort Boost & Sensor Compensation (°F)",
+              "max_override_space_drift_f": "Room Override Space Drift Limit (°F)",
               "evaluation_interval_minutes": "Evaluation Interval (minutes)",
               "hdd_base_temp_f": "Heating Degree Day Base Temperature (°F)",
               "cdd_base_temp_f": "Cooling Degree Day Base Temperature (°F)"
             },
             "data_description": {
+              "cycling_band_deg": "Hysteresis band (±°F) used to cycle an emitter on and off when the target setpoint is outside its native hardware min/max range.",
               "max_comfort_boost_f": "Maximum ±°F cap shared by temporary Comfort Boost stacking and closed-loop physical emitter sensor compensation (set to 0 to disable both).",
+              "max_override_space_drift_f": "Maximum ±°F the overall space average may drift past setpoint while active room overrides focus heating or cooling on specific rooms (set to 0 to disable).",
+              "evaluation_interval_minutes": "How often HVAC Fusion re-evaluates temperatures, economics, and emitter commands.",
               "hdd_base_temp_f": "Reference outdoor base temperature for Heating Degree Days and steady-state weather-baseline heating cost (NOAA standard: 65°F).",
               "cdd_base_temp_f": "Reference outdoor base temperature for Cooling Degree Days (NOAA standard: 65°F)."
             }
@@ -126,6 +131,7 @@
           "control_enabled": "Enable Physical Control (Uncheck for Dry-Run mode)",
           "cycling_band_deg": "Setpoint Cycling Band (°F)",
           "max_comfort_boost_f": "Max Comfort Boost & Sensor Compensation (°F)",
+          "max_override_space_drift_f": "Room Override Space Drift Limit (°F)",
           "evaluation_interval_minutes": "Evaluation Interval (minutes)",
           "freeze_protection_temp_f": "Space Freeze-Protection Threshold (°F)",
           "hdd_base_temp_f": "Heating Degree Day Base Temperature (°F)",

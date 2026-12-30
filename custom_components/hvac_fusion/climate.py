@@ -30,6 +30,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.util import dt as dt_util
@@ -56,14 +57,23 @@ from .const import (
     DEFAULT_RAPID_RECOVERY_DURATION_MINUTES,
     DOMAIN,
     MAX_COMFORT_BOOST_LIMIT_F,
+    MAX_ROOM_OVERRIDE_DURATION_MINUTES,
+    MAX_ROOM_OVERRIDE_HISTORY,
+    MAX_ROOM_OVERRIDES_PER_SPACE,
     PRESET_MANUAL,
     ActiveSourceType,
     ComfortBoostFeeling,
     EmitterConfigType,
+    RoomOccupancyOverride,
+    RoomOverrideEventKind,
     as_utc,
     parse_finite_float,
 )
-from .sensor_synthesis import SpaceTempSynthesis
+from .sensor_synthesis import (
+    RoomSensingOverride,
+    SpaceTempSynthesis,
+    validate_room_override_spec,
+)
 from .services import parse_rapid_recovery_duration
 
 _LOGGER = logging.getLogger(__name__)
@@ -92,7 +102,7 @@ async def async_setup_entry(
 
 @dataclass
 class ComfortBoostExtraStoredData(ExtraStoredData):
-    """Internal comfort boost & rapid recovery state persisted across Home Assistant restarts."""
+    """Internal comfort boost, rapid recovery & room override state persisted across restarts."""
 
     start_time: str | None
     end_time: str | None
@@ -102,14 +112,35 @@ class ComfortBoostExtraStoredData(ExtraStoredData):
     rapid_recovery_active: bool = False
     rapid_recovery_end_time: str | None = None
     rapid_recovery_until_satisfied: bool = True
+    room_overrides: tuple[dict[str, Any], ...] = ()
+    room_override_history: tuple[dict[str, Any], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """Return a dict representation of the stored data."""
-        return serialize_dataclass(self)
+        out = serialize_dataclass(self)
+        out["room_overrides"] = [dict(item) for item in self.room_overrides]
+        out["room_override_history"] = [
+            dict(item) for item in self.room_override_history
+        ]
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ComfortBoostExtraStoredData:
         """Initialize from a dict."""
+        raw_overrides = data.get("room_overrides")
+        overrides_tuple = (
+            tuple(dict(item) for item in raw_overrides if isinstance(item, dict))
+            if isinstance(raw_overrides, (list, tuple))
+            else ()
+        )
+        raw_history = data.get("room_override_history")
+        history_tuple = (
+            tuple(dict(item) for item in raw_history if isinstance(item, dict))[
+                -MAX_ROOM_OVERRIDE_HISTORY:
+            ]
+            if isinstance(raw_history, (list, tuple))
+            else ()
+        )
         return cls(
             start_time=data.get("start_time"),
             end_time=data.get("end_time"),
@@ -121,6 +152,8 @@ class ComfortBoostExtraStoredData(ExtraStoredData):
             rapid_recovery_until_satisfied=bool(
                 data.get("rapid_recovery_until_satisfied", True)
             ),
+            room_overrides=overrides_tuple,
+            room_override_history=history_tuple,
         )
 
 
@@ -190,6 +223,11 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         self._rapid_recovery_until_satisfied: bool = True
         self._supplemental_active: bool = False
         self._in_recovery: bool | None = None
+
+        # Ephemeral room sensing overrides & bounded rolling history (UTC anchored)
+        self._room_overrides: list[RoomSensingOverride] = []
+        self._room_override_history: list[dict[str, Any]] = []
+        self._last_deadband_clip_note: str | None = None
 
         self._active_delivery_units: list[str] = []
         self._active_producer: str | None = None
@@ -269,6 +307,31 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
                                 minutes=DEFAULT_RAPID_RECOVERY_DURATION_MINUTES
                             )
                         self._rapid_recovery_until_satisfied = rr_until
+                raw_history = data_dict.get("room_override_history")
+                if isinstance(raw_history, (list, tuple)):
+                    self._room_override_history = [
+                        dict(item) for item in raw_history if isinstance(item, dict)
+                    ][-MAX_ROOM_OVERRIDE_HISTORY:]
+                raw_overrides = data_dict.get("room_overrides")
+                if isinstance(raw_overrides, (list, tuple)):
+                    now_restore = as_utc(dt_util.utcnow())
+                    restored_ovs: list[RoomSensingOverride] = []
+                    for item in raw_overrides:
+                        ov = RoomSensingOverride.from_dict(item)
+                        if ov is None:
+                            continue
+                        if ov.is_active_at(now_restore):
+                            restored_ovs.append(ov)
+                        else:
+                            self._append_room_override_history(
+                                RoomOverrideEventKind.EXPIRED,
+                                now_utc=now_restore,
+                                override_id=ov.override_id,
+                                rooms=list(ov.rooms),
+                                expires_at=as_utc(ov.expires_at_utc).isoformat(),
+                                reason=ov.reason,
+                            )
+                    self._room_overrides = restored_ovs[:MAX_ROOM_OVERRIDES_PER_SPACE]
             elif last_state and "boost_end_time" in last_state.attributes:
                 last_start = last_state.attributes.get("boost_start_time")
                 last_end = last_state.attributes.get("boost_end_time")
@@ -401,6 +464,87 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         """Current comfort boost offset in °F (alias for boost_current_offset)."""
         return self.boost_current_offset
 
+    def _append_room_override_history(
+        self,
+        event: RoomOverrideEventKind,
+        *,
+        now_utc: datetime | None = None,
+        **details: Any,
+    ) -> None:
+        """Append a compact event to the bounded rolling room-override history buffer."""
+        ts = as_utc(now_utc) if now_utc is not None else as_utc(dt_util.utcnow())
+        rec: dict[str, Any] = {"timestamp": ts.isoformat(), "event": event.value}
+        for key, val in details.items():
+            if val is not None:
+                rec[key] = val
+        self._room_override_history.append(rec)
+        if len(self._room_override_history) > MAX_ROOM_OVERRIDE_HISTORY:
+            self._room_override_history = self._room_override_history[
+                -MAX_ROOM_OVERRIDE_HISTORY:
+            ]
+
+    def record_deadband_clip_note(
+        self, note: str | None, *, now_utc: datetime | None = None
+    ) -> None:
+        """Record a tight-deadband clipping notice when it activates or changes."""
+        clean = note.strip() if isinstance(note, str) and note.strip() else None
+        if clean is None:
+            self._last_deadband_clip_note = None
+            return
+        if clean == self._last_deadband_clip_note:
+            return
+        self._last_deadband_clip_note = clean
+        self._append_room_override_history(
+            RoomOverrideEventKind.DEADBAND_CLIPPED,
+            now_utc=now_utc,
+            note=clean,
+        )
+
+    def get_room_override_history(self) -> list[dict[str, Any]]:
+        """Return recent room-override lifecycle and drift-clamp events (oldest-first)."""
+        return [dict(item) for item in self._room_override_history]
+
+    def _prune_expired_room_overrides(
+        self, now_utc: datetime | None = None
+    ) -> tuple[RoomSensingOverride, ...]:
+        """Drop expired room overrides, recording EXPIRED events and invalidating cached synthesis."""
+        now_ref = as_utc(now_utc) if now_utc is not None else as_utc(dt_util.utcnow())
+        if self._room_overrides:
+            kept: list[RoomSensingOverride] = []
+            expired: list[RoomSensingOverride] = []
+            for ov in self._room_overrides:
+                if ov.is_active_at(now_ref):
+                    kept.append(ov)
+                else:
+                    expired.append(ov)
+            if expired:
+                self._room_overrides = kept
+                for ov in expired:
+                    self._append_room_override_history(
+                        RoomOverrideEventKind.EXPIRED,
+                        now_utc=now_ref,
+                        override_id=ov.override_id,
+                        rooms=list(ov.rooms),
+                        expires_at=as_utc(ov.expires_at_utc).isoformat(),
+                        reason=ov.reason,
+                    )
+                if self._manager is not None and hasattr(
+                    self._manager, "_space_temp_syntheses"
+                ):
+                    self._manager._space_temp_syntheses.pop(self._space_id, None)
+        return tuple(self._room_overrides)
+
+    def get_active_room_overrides(
+        self, now_utc: datetime | None = None
+    ) -> tuple[RoomSensingOverride, ...]:
+        """Return currently active (unexpired) room sensing overrides."""
+        return self._prune_expired_room_overrides(now_utc=now_utc)
+
+    @property
+    def active_room_overrides(self) -> tuple[RoomSensingOverride, ...]:
+        """Return currently active (unexpired) room sensing overrides."""
+        return self._prune_expired_room_overrides()
+
     @property
     def rapid_recovery_active(self) -> bool:
         """Returns True if rapid multi-source recovery is currently active and unexpired."""
@@ -487,6 +631,7 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
 
     @property
     def native_current_temperature(self) -> float | None:
+        self._prune_expired_room_overrides()
         raw_synthesis = (
             self._manager.get_space_temp_synthesis(self._space_conf)
             if self._manager and hasattr(self._manager, "get_space_temp_synthesis")
@@ -578,6 +723,8 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             for e_id in self._active_delivery_units
             if e_id in getattr(self._manager, "_overshoot_standby", set())
         ]
+        now_attr_utc = as_utc(dt_util.utcnow())
+        active_overrides = self._prune_expired_room_overrides(now_utc=now_attr_utc)
         raw_synthesis = (
             self._manager.get_space_temp_synthesis(self._space_conf)
             if self._manager and hasattr(self._manager, "get_space_temp_synthesis")
@@ -680,6 +827,9 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             "temp_sensor_contributions": (
                 synthesis.to_ui_contributions() if synthesis is not None else []
             ),
+            "room_overrides": [
+                ov.to_dict(now_utc=now_attr_utc) for ov in active_overrides
+            ],
             "window_open": window_open,
             "phase": phase,
             "in_recovery": in_recovery,
@@ -700,7 +850,13 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             and self._boost_end_time is not None
         )
         has_rapid = self.rapid_recovery_active
-        if not has_boost and not has_rapid:
+        active_overrides = self._prune_expired_room_overrides()
+        if (
+            not has_boost
+            and not has_rapid
+            and not active_overrides
+            and not self._room_override_history
+        ):
             return None
         return ComfortBoostExtraStoredData(
             start_time=self._boost_start_time.isoformat() if has_boost else None,
@@ -715,6 +871,11 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
                 else None
             ),
             rapid_recovery_until_satisfied=self._rapid_recovery_until_satisfied,
+            room_overrides=tuple(ov.to_dict() for ov in active_overrides),
+            room_override_history=tuple(
+                dict(item)
+                for item in self._room_override_history[-MAX_ROOM_OVERRIDE_HISTORY:]
+            ),
         )
 
     def get_comfort_bounds(self) -> tuple[float | None, float | None]:
@@ -1069,3 +1230,255 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         self.async_write_ha_state()
         if trigger_evaluate:
             await self._manager.async_evaluate()
+
+    def prepare_room_override(
+        self,
+        rooms: str | list[str] | tuple[str, ...],
+        *,
+        occupancy: RoomOccupancyOverride | str | None = None,
+        weight: float | None = None,
+        duration_minutes: int | float | None = None,
+        expires_at: str | datetime | None = None,
+        override_id: str | None = None,
+        replace: bool = False,
+        reason: str | None = None,
+    ) -> tuple[RoomSensingOverride, int | None]:
+        """Validate and construct a room sensing override without mutating entity state."""
+        now_utc = as_utc(dt_util.utcnow())
+        self._prune_expired_room_overrides(now_utc=now_utc)
+
+        valid_rooms: set[str] | None = None
+        standby_rooms: set[str] | None = None
+        if self._manager is not None and hasattr(
+            self._manager, "get_space_room_metadata"
+        ):
+            valid_rooms, standby_rooms = self._manager.get_space_room_metadata(
+                self._space_conf
+            )
+
+        try:
+            norm_rooms, parsed_occ, parsed_weight = validate_room_override_spec(
+                rooms,
+                occupancy=occupancy,
+                weight=weight,
+                valid_room_ids=valid_rooms,
+                standby_room_ids=standby_rooms,
+            )
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+
+        if duration_minutes is not None and expires_at is not None:
+            raise ServiceValidationError(
+                "Specify either 'duration_minutes' or 'expires_at', not both."
+            )
+        if duration_minutes is None and expires_at is None:
+            raise ServiceValidationError(
+                "Must specify either 'duration_minutes' or 'expires_at'."
+            )
+
+        if expires_at is not None:
+            if isinstance(expires_at, datetime):
+                parsed_dt: datetime | None = expires_at
+            elif isinstance(expires_at, str) and expires_at.strip():
+                parsed_dt = dt_util.parse_datetime(expires_at.strip())
+            else:
+                parsed_dt = None
+            if parsed_dt is None:
+                raise ServiceValidationError(
+                    f"Invalid ISO datetime for 'expires_at': {expires_at!r}."
+                )
+            # HA's `datetime:` selector emits naive local datetimes — attach HA local tz before UTC!
+            if parsed_dt.tzinfo is None:
+                local_tz = dt_util.get_default_time_zone()
+                parsed_dt = parsed_dt.replace(tzinfo=local_tz)
+            exp_utc = dt_util.as_utc(parsed_dt)
+            if exp_utc <= now_utc:
+                raise ServiceValidationError("'expires_at' must be in the future.")
+            max_exp = now_utc + timedelta(minutes=MAX_ROOM_OVERRIDE_DURATION_MINUTES)
+            if exp_utc > max_exp:
+                raise ServiceValidationError(
+                    f"'expires_at' cannot exceed {MAX_ROOM_OVERRIDE_DURATION_MINUTES} minutes in the future."
+                )
+        else:
+            parsed_dur = parse_finite_float(duration_minutes)
+            if (
+                parsed_dur is None
+                or parsed_dur < 1
+                or parsed_dur > MAX_ROOM_OVERRIDE_DURATION_MINUTES
+            ):
+                raise ServiceValidationError(
+                    f"'duration_minutes' ({duration_minutes!r}) must be within "
+                    f"[1, {MAX_ROOM_OVERRIDE_DURATION_MINUTES}]."
+                )
+            exp_utc = now_utc + timedelta(minutes=int(round(parsed_dur)))
+
+        clean_oid: str | None = None
+        if override_id is not None:
+            if not isinstance(override_id, str) or not override_id.strip():
+                raise ServiceValidationError(
+                    "'override_id' must be a non-empty string when provided."
+                )
+            clean_oid = override_id.strip()
+            if len(clean_oid) > 80:
+                raise ServiceValidationError(
+                    "'override_id' must be 80 characters or fewer."
+                )
+
+        clean_reason: str | None = None
+        if isinstance(reason, str) and reason.strip():
+            clean_reason = reason.strip()[:160]
+
+        existing_idx: int | None = None
+        if clean_oid is not None:
+            for idx, existing in enumerate(self._room_overrides):
+                if existing.override_id == clean_oid:
+                    existing_idx = idx
+                    break
+            if existing_idx is not None and not replace:
+                raise ServiceValidationError(
+                    f"Override ID '{clean_oid}' already exists on {self._attr_name}; "
+                    "pass replace=true to update it or use a distinct override_id."
+                )
+
+        if (
+            existing_idx is None
+            and len(self._room_overrides) >= MAX_ROOM_OVERRIDES_PER_SPACE
+        ):
+            raise ServiceValidationError(
+                f"{self._attr_name} already has the maximum of "
+                f"{MAX_ROOM_OVERRIDES_PER_SPACE} active room overrides."
+            )
+
+        new_override = RoomSensingOverride(
+            rooms=norm_rooms,
+            expires_at_utc=exp_utc,
+            occupancy=parsed_occ,
+            weight=parsed_weight,
+            override_id=clean_oid,
+            reason=clean_reason,
+            created_at_utc=now_utc,
+        )
+        return new_override, existing_idx
+
+    async def commit_room_override(
+        self,
+        new_override: RoomSensingOverride,
+        existing_idx: int | None,
+        *,
+        trigger_evaluate: bool = True,
+    ) -> RoomSensingOverride:
+        """Commit a prepared room sensing override (pop+append on replace so latest write wins ties)."""
+        was_replaced = False
+        if existing_idx is not None and 0 <= existing_idx < len(self._room_overrides):
+            self._room_overrides.pop(existing_idx)
+            was_replaced = True
+        self._room_overrides.append(new_override)
+        self._append_room_override_history(
+            RoomOverrideEventKind.REPLACED
+            if was_replaced
+            else RoomOverrideEventKind.SET,
+            now_utc=new_override.created_at_utc,
+            override_id=new_override.override_id,
+            rooms=list(new_override.rooms),
+            occupancy=(
+                new_override.occupancy.value
+                if new_override.occupancy is not None
+                else None
+            ),
+            weight=new_override.weight,
+            expires_at=as_utc(new_override.expires_at_utc).isoformat(),
+            reason=new_override.reason,
+        )
+
+        if self._manager is not None and hasattr(
+            self._manager, "_space_temp_syntheses"
+        ):
+            self._manager._space_temp_syntheses.pop(self._space_id, None)
+
+        self.async_write_ha_state()
+        if trigger_evaluate and self._manager is not None:
+            await self._manager.async_evaluate()
+        return new_override
+
+    async def async_set_room_override(
+        self,
+        rooms: str | list[str] | tuple[str, ...],
+        *,
+        occupancy: RoomOccupancyOverride | str | None = None,
+        weight: float | None = None,
+        duration_minutes: int | float | None = None,
+        expires_at: str | datetime | None = None,
+        override_id: str | None = None,
+        replace: bool = False,
+        reason: str | None = None,
+        trigger_evaluate: bool = True,
+    ) -> RoomSensingOverride:
+        """Establish or update a TTL-bounded room sensing override on this space."""
+        new_override, existing_idx = self.prepare_room_override(
+            rooms=rooms,
+            occupancy=occupancy,
+            weight=weight,
+            duration_minutes=duration_minutes,
+            expires_at=expires_at,
+            override_id=override_id,
+            replace=replace,
+            reason=reason,
+        )
+        return await self.commit_room_override(
+            new_override, existing_idx, trigger_evaluate=trigger_evaluate
+        )
+
+    async def async_clear_room_override(
+        self,
+        *,
+        override_id: str | None = None,
+        clear_all: bool = False,
+        trigger_evaluate: bool = True,
+    ) -> int:
+        """Remove a matching room override by ID (or all when clear_all=True).
+
+        Omitting both `override_id` and `clear_all=True` is a safe no-op.
+        """
+        now_utc = as_utc(dt_util.utcnow())
+        self._prune_expired_room_overrides(now_utc=now_utc)
+        removed_ovs: list[RoomSensingOverride] = []
+        if clear_all:
+            removed_ovs = list(self._room_overrides)
+            self._room_overrides = []
+        elif isinstance(override_id, str) and override_id.strip():
+            target_id = override_id.strip()
+            kept_ovs: list[RoomSensingOverride] = []
+            for ov in self._room_overrides:
+                if ov.override_id == target_id:
+                    removed_ovs.append(ov)
+                else:
+                    kept_ovs.append(ov)
+            self._room_overrides = kept_ovs
+        else:
+            return 0
+
+        removed = len(removed_ovs)
+        if removed > 0:
+            self._append_room_override_history(
+                RoomOverrideEventKind.CLEARED,
+                now_utc=now_utc,
+                override_id=(
+                    override_id.strip()
+                    if isinstance(override_id, str) and override_id.strip()
+                    else None
+                ),
+                clear_all=True if clear_all else None,
+                removed_count=removed,
+                cleared_ids=[
+                    ov.override_id for ov in removed_ovs if ov.override_id is not None
+                ]
+                or None,
+            )
+            if self._manager is not None and hasattr(
+                self._manager, "_space_temp_syntheses"
+            ):
+                self._manager._space_temp_syntheses.pop(self._space_id, None)
+            self.async_write_ha_state()
+            if trigger_evaluate and self._manager is not None:
+                await self._manager.async_evaluate()
+        return removed

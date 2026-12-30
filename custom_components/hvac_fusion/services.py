@@ -17,6 +17,7 @@ from homeassistant.const import (
     ENTITY_MATCH_ALL,
 )
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.service import async_extract_entity_ids
 
 from .const import (
@@ -240,6 +241,66 @@ def async_register_services(
         if targets:
             await manager.async_evaluate()
 
+    async def handle_set_room_override(call: ServiceCall) -> None:
+        manager = resolve_manager(hass)
+        if not manager:
+            return
+        targets = await _resolve_rapid_recovery_targets(call, manager)
+        has_explicit_target = any(call.data.get(k) is not None for k in _TARGET_KEYS)
+        if not targets:
+            if has_explicit_target:
+                raise ServiceValidationError(
+                    "No matching HVAC Fusion space climate entities found for target."
+                )
+            return
+        rooms = call.data.get("rooms")
+        occupancy = call.data.get("occupancy")
+        weight = call.data.get("weight")
+        duration_minutes = call.data.get("duration_minutes")
+        expires_at = call.data.get("expires_at")
+        override_id = call.data.get("override_id")
+        replace = _parse_bool(call.data.get("replace", False), default=False)
+        reason = call.data.get("reason")
+        # Atomic two-phase prepare -> commit so a failure on one space never mutates another
+        prepared = [
+            (
+                climate_entity,
+                *climate_entity.prepare_room_override(
+                    rooms=rooms,
+                    occupancy=occupancy,
+                    weight=weight,
+                    duration_minutes=duration_minutes,
+                    expires_at=expires_at,
+                    override_id=override_id,
+                    replace=replace,
+                    reason=reason,
+                ),
+            )
+            for climate_entity in targets
+        ]
+        for climate_entity, new_ov, existing_idx in prepared:
+            await climate_entity.commit_room_override(
+                new_ov, existing_idx, trigger_evaluate=False
+            )
+        await manager.async_evaluate()
+
+    async def handle_clear_room_override(call: ServiceCall) -> None:
+        manager = resolve_manager(hass)
+        if not manager:
+            return
+        targets = await _resolve_rapid_recovery_targets(call, manager)
+        override_id = call.data.get("override_id")
+        clear_all = _parse_bool(call.data.get("clear_all", False), default=False)
+        any_removed = 0
+        for climate_entity in targets:
+            any_removed += await climate_entity.async_clear_room_override(
+                override_id=override_id,
+                clear_all=clear_all,
+                trigger_evaluate=False,
+            )
+        if any_removed > 0:
+            await manager.async_evaluate()
+
     handlers = (
         ("acquire_schedule_lock", handle_acquire_lock),
         ("release_schedule_lock", handle_release_lock),
@@ -248,6 +309,8 @@ def async_register_services(
         ("register_space_preset", handle_register_space_preset),
         ("unregister_space_preset", handle_unregister_space_preset),
         ("rapid_recovery", handle_rapid_recovery),
+        ("set_room_override", handle_set_room_override),
+        ("clear_room_override", handle_clear_room_override),
     )
     for name, handler in handlers:
         if not hass.services.has_service(DOMAIN, name):

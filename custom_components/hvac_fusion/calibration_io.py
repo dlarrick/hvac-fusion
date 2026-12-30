@@ -57,6 +57,7 @@ from .const import (
     CONF_HYDRONIC_TYPE,
     CONF_LOAD_FACTOR,
     CONF_MAX_COMFORT_BOOST_F,
+    CONF_MAX_OVERRIDE_SPACE_DRIFT_F,
     CONF_NOMINAL_BTU,
     CONF_OCCUPANCY_SENSORS,
     CONF_OFFLINE,
@@ -74,6 +75,7 @@ from .const import (
     CONF_SENSOR_OFFSET_F,
     CONF_SHARED_BOILER_ROLE,
     CONF_SPACES,
+    CONF_STANDBY,
     CONF_TARIFFS,
     CONF_TEMP_SENSOR,
     CONF_TEMP_SENSORS,
@@ -92,6 +94,7 @@ from .const import (
     DEFAULT_HDD_BASE_TEMP_F,
     DEFAULT_HEAT_PUMP_SAFETY_BAND_F,
     DEFAULT_MAX_COMFORT_BOOST_F,
+    DEFAULT_MAX_OVERRIDE_SPACE_DRIFT_F,
     DEFAULT_THERMAL_MASS,
     DOMAIN,
     MAX_CALIBRATION_NOTES,
@@ -185,6 +188,7 @@ _ALLOWED_TEMP_SENSOR_DICT_KEYS = frozenset(
         CONF_SENSOR_OFFSET_F,
         CONF_ROOM_ID,
         CONF_BASE_WEIGHT,
+        CONF_STANDBY,
     }
 )
 _ALLOWED_OCC_SENSOR_DICT_KEYS = frozenset(
@@ -407,6 +411,12 @@ def _validate_sensor_pool(
                     ),
                     2,
                 )
+            if item.get(CONF_STANDBY) is not None:
+                raw_sb = item[CONF_STANDBY]
+                if not isinstance(raw_sb, bool):
+                    raise ValueError(f"{prefix}.standby must be a boolean.")
+                if raw_sb:
+                    clean[CONF_STANDBY] = True
         out.append(clean if len(clean) > 1 else eid)
     return out
 
@@ -828,6 +838,25 @@ def _apply_space_patch(
             s_conf.pop(key, None)
         record(f"spaces.{s_id}.{key}", before_pool, after_pool)
 
+    # Enforce at least one non-standby sensor whenever primary temp_sensor or temp_sensors changes
+    if CONF_TEMP_SENSOR in patch or CONF_TEMP_SENSORS in patch:
+        primary_eid = str(s_conf.get(CONF_TEMP_SENSOR) or "").strip()
+        standby_by_eid: dict[str, bool] = {}
+        if primary_eid:
+            standby_by_eid[primary_eid] = False
+        for entry in s_conf.get(CONF_TEMP_SENSORS) or []:
+            if isinstance(entry, str) and entry.strip():
+                standby_by_eid[entry.strip()] = False
+            elif isinstance(entry, dict):
+                eid = str(entry.get(CONF_ENTITY_ID) or "").strip()
+                if eid:
+                    standby_by_eid[eid] = bool(entry.get(CONF_STANDBY, False))
+        if standby_by_eid and all(standby_by_eid.values()):
+            raise ValueError(
+                f"{field_prefix} cannot mark all temperature sensors as standby; "
+                "at least one non-standby sensor is required to anchor physical_temp."
+            )
+
 
 def _apply_emitter_patch(
     s_id: str,
@@ -978,6 +1007,10 @@ _EMITTER_SNAPSHOT_SPEC = {
 _POLICY_SNAPSHOT_SPEC = {
     "cycling_band_deg": (CONF_CYCLING_BAND, DEFAULT_CYCLING_BAND),
     "max_comfort_boost_f": (CONF_MAX_COMFORT_BOOST_F, DEFAULT_MAX_COMFORT_BOOST_F),
+    "max_override_space_drift_f": (
+        CONF_MAX_OVERRIDE_SPACE_DRIFT_F,
+        DEFAULT_MAX_OVERRIDE_SPACE_DRIFT_F,
+    ),
     "evaluation_interval_minutes": (
         CONF_EVALUATION_INTERVAL_MINUTES,
         DEFAULT_EVALUATION_INTERVAL_MINUTES,
@@ -1143,6 +1176,8 @@ async def async_build_diagnostic_snapshot(
             "degree_days": manager.degree_days_summary,
             "emitter_compensation": dict(getattr(manager, "_emitter_compensation", {})),
             "modeled_recovery_rates": live["modeled_recovery_rates"],
+            "space_room_overrides": live["space_room_overrides"],
+            "space_room_override_history": live["space_room_override_history"],
             "plan_diagnostics": live["plan_diag"],
         },
         "custom_profiles": custom_profiles_out,
