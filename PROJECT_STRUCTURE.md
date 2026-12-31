@@ -74,6 +74,8 @@ hvac-fusion/
 │   ├── package.json                  # NPM dependencies and build scripts
 │   ├── tsconfig.json                 # TypeScript compiler configuration
 │   ├── vite.config.ts                # Vite build configuration (single IIFE bundle)
+│   ├── tests/
+│   │   └── schedule.test.ts          # Pure-TS schedule geometry, time & foreign-schedule invariant tests
 │   └── src/
 │       ├── index.ts                  # Bundle entry point & Lovelace custom card registration
 │       ├── types.ts                  # TypeScript interfaces (HA entities, schedules, cards, presets)
@@ -106,6 +108,7 @@ hvac-fusion/
     ├── test_llm_stage1.py            # Native LLM/MCP tools, Advisor guide ETag/SHA store & custom profile validation
     ├── test_llm_stage2.py            # Stage 2 MCP tools (diagnostics, history, schedules, calibration, backup) & Advanced UI
     ├── test_manager.py               # Manager lifecycle, topology generation, tariff sensors
+    ├── test_problem_space_and_seams.py # Problem-space invariants, closed-loop compensation, runtime seams & MCP/service sync
     ├── test_profile_store.py         # Remote profile index fetch, cache hydration & path resolution
     ├── test_rapid_recovery_and_hydronics.py # Rapid all-sources recovery, boiler call-duration ramp, topology defaults
     ├── test_room_overrides.py        # Ephemeral room sensing overrides, standby rooms, implausible temp guard & reboot restore

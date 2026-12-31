@@ -162,12 +162,29 @@ export function copyBlockToDays(
       id: `${day}_block_${nowTs}_${Math.random()}`,
       day
     };
-    nextBlocks[day] = [
-      ...nextBlocks[day].filter(
-        (b) => !(b.startMinutes < copy.endMinutes && b.endMinutes > copy.startMinutes)
-      ),
-      copy
-    ].sort((a, b) => a.startMinutes - b.startMinutes);
+    const carved: InternalBlock[] = [];
+    for (const b of nextBlocks[day]) {
+      if (b.endMinutes <= copy.startMinutes || b.startMinutes >= copy.endMinutes) {
+        carved.push(b);
+      } else if (b.startMinutes < copy.startMinutes && b.endMinutes > copy.endMinutes) {
+        carved.push({
+          ...b,
+          id: `${day}_block_${nowTs}_left_${Math.random()}`,
+          endMinutes: copy.startMinutes
+        });
+        carved.push({
+          ...b,
+          id: `${day}_block_${nowTs}_right_${Math.random()}`,
+          startMinutes: copy.endMinutes
+        });
+      } else if (b.startMinutes < copy.startMinutes && b.endMinutes > copy.startMinutes) {
+        carved.push({ ...b, endMinutes: copy.startMinutes });
+      } else if (b.startMinutes < copy.endMinutes && b.endMinutes > copy.endMinutes) {
+        carved.push({ ...b, startMinutes: copy.endMinutes });
+      }
+    }
+    carved.push(copy);
+    nextBlocks[day] = carved.sort((a, b) => a.startMinutes - b.startMinutes);
   }
   return nextBlocks;
 }

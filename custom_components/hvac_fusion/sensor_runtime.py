@@ -200,8 +200,22 @@ class SpaceAndOutdoorSensorRuntime:
         return entity_id, str(fallback_name or entity_id)
 
     @staticmethod
+    def _convert_to_fahrenheit(
+        value: float | None, attrs: dict[str, Any]
+    ) -> float | None:
+        """Convert Celsius sensor/weather readings to internal °F when unit declares °C."""
+        if value is None:
+            return None
+        raw_unit = str(
+            attrs.get("temperature_unit") or attrs.get("unit_of_measurement") or ""
+        ).strip()
+        if raw_unit in ("°C", "C", "℃"):
+            return round((value * 9.0 / 5.0) + 32.0, 2)
+        return value
+
+    @staticmethod
     def extract_temp_from_state(state: Any) -> float | None:
-        """Extract a finite temperature float from an HA sensor or climate state."""
+        """Extract a finite temperature float in °F from an HA sensor or climate state."""
         if state is None:
             return None
         raw_state = getattr(state, "state", None)
@@ -211,8 +225,12 @@ class SpaceAndOutdoorSensorRuntime:
         if ATTR_CURRENT_TEMPERATURE in attrs:
             attr_val = parse_finite_float(attrs.get(ATTR_CURRENT_TEMPERATURE))
             if attr_val is not None:
-                return attr_val
-        return parse_finite_float(raw_state)
+                return SpaceAndOutdoorSensorRuntime._convert_to_fahrenheit(
+                    attr_val, attrs
+                )
+        return SpaceAndOutdoorSensorRuntime._convert_to_fahrenheit(
+            parse_finite_float(raw_state), attrs
+        )
 
     def resolve_paired_emitter_climate(
         self,
@@ -746,8 +764,12 @@ class SpaceAndOutdoorSensorRuntime:
 
         attrs = getattr(state, "attributes", None) or {}
         if ATTR_TEMPERATURE in attrs and attrs[ATTR_TEMPERATURE] is not None:
-            return parse_finite_float(attrs[ATTR_TEMPERATURE])
-        return parse_finite_float(raw_state)
+            return SpaceAndOutdoorSensorRuntime._convert_to_fahrenheit(
+                parse_finite_float(attrs[ATTR_TEMPERATURE]), attrs
+            )
+        return SpaceAndOutdoorSensorRuntime._convert_to_fahrenheit(
+            parse_finite_float(raw_state), attrs
+        )
 
     def resolve_outdoor_temp(
         self,
@@ -782,8 +804,14 @@ class SpaceAndOutdoorSensorRuntime:
                             entity_id,
                             temp,
                         )
+                    reported_ts = getattr(state, "last_reported", None)
+                    reading_utc = (
+                        min(now_ref, as_utc(reported_ts))
+                        if isinstance(reported_ts, datetime)
+                        else now_ref
+                    )
                     self.last_outdoor_temp = temp
-                    self.last_outdoor_temp_utc = now_ref
+                    self.last_outdoor_temp_utc = reading_utc
                     self.last_outdoor_temp_entity = entity_id
                     self.outdoor_temp_source = source
                     self.outdoor_temp_active_entity = entity_id
