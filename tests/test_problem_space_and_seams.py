@@ -1055,8 +1055,11 @@ async def test_services_yaml_matches_registered_services_and_comfort_boost_valid
 
     async_register_services(hass, get_manager_fn=lambda _h: mgr)
 
-    services_yaml = pathlib.Path(
-        "/home/doug/Projects/hvac-fusion/custom_components/hvac_fusion/services.yaml"
+    services_yaml = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "custom_components"
+        / "hvac_fusion"
+        / "services.yaml"
     )
     declared = set(yaml.safe_load(services_yaml.read_text()).keys())
     registered = set(hass.services.async_services_for_domain(DOMAIN).keys())
