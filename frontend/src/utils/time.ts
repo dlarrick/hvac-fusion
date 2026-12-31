@@ -3,7 +3,11 @@ export function timeStringToMinutes(timeStr: string): number {
   const parts = timeStr.split(':').map((p) => parseInt(p, 10));
   const hours = parts[0] || 0;
   const minutes = parts[1] || 0;
-  // HA allows 24:00:00 as end of day
+  const seconds = parts[2] || 0;
+  // HA schedule/list serializes end-of-day as "23:59:59" (or "24:00:00"); normalize to 1440
+  if (hours === 23 && minutes === 59 && seconds >= 59) {
+    return 1440;
+  }
   return Math.min(1440, Math.max(0, hours * 60 + minutes));
 }
 

@@ -216,7 +216,7 @@ _PRODUCER_UPDATE_SCHEMA = probatio.Schema(
     {
         probatio.Optional(
             "profile",
-            description="Producer profile ID ('<make>/<model>.json' or 'custom/<make>/<model>.json') matching producer category.",
+            description="Producer profile ID ('<make>/<model>.json', 'custom/<make>/<model>.json', or 'generic/<model>.json') matching producer category.",
         ): _NON_EMPTY_STRING,
         probatio.Optional(
             "offline",
@@ -782,7 +782,10 @@ class GetStateHistoryTool(_HvacFusionToolBase):
                 "entity_ids",
                 description=(
                     "Optional subset of HVAC Fusion-scoped entity IDs to query "
-                    "(see scoped_history_entities in get_diagnostic_snapshot; omit for all scoped entities). "
+                    "(see scoped_history_entities in get_diagnostic_snapshot). "
+                    "When omitted, defaults to space climates, producer sensors, physical emitters, "
+                    "and window sensors; pass explicit entity_ids to include diagnostic/cost/HDD, "
+                    "outdoor, room temp, or occupancy sensors. "
                     "For multi-day calibration windows, query 1 space at a time in 2-3 day chunks "
                     "to stay under the 1,000-event cap."
                 ),

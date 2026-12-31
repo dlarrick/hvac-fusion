@@ -664,6 +664,10 @@ function timeStringToMinutes(timeStr) {
   const parts = timeStr.split(":").map((p2) => parseInt(p2, 10));
   const hours = parts[0] || 0;
   const minutes = parts[1] || 0;
+  const seconds = parts[2] || 0;
+  if (hours === 23 && minutes === 59 && seconds >= 59) {
+    return 1440;
+  }
   return Math.min(1440, Math.max(0, hours * 60 + minutes));
 }
 function minutesToTimeString(minutes) {
@@ -793,18 +797,35 @@ function copyBlockToDays(blocksByDay, block, target, nowTs = Date.now()) {
       id: `${day}_block_${nowTs}_${Math.random()}`,
       day
     };
-    nextBlocks[day] = [
-      ...nextBlocks[day].filter(
-        (b2) => !(b2.startMinutes < copy.endMinutes && b2.endMinutes > copy.startMinutes)
-      ),
-      copy
-    ].sort((a2, b2) => a2.startMinutes - b2.startMinutes);
+    const carved = [];
+    for (const b2 of nextBlocks[day]) {
+      if (b2.endMinutes <= copy.startMinutes || b2.startMinutes >= copy.endMinutes) {
+        carved.push(b2);
+      } else if (b2.startMinutes < copy.startMinutes && b2.endMinutes > copy.endMinutes) {
+        carved.push({
+          ...b2,
+          id: `${day}_block_${nowTs}_left_${Math.random()}`,
+          endMinutes: copy.startMinutes
+        });
+        carved.push({
+          ...b2,
+          id: `${day}_block_${nowTs}_right_${Math.random()}`,
+          startMinutes: copy.endMinutes
+        });
+      } else if (b2.startMinutes < copy.startMinutes && b2.endMinutes > copy.startMinutes) {
+        carved.push({ ...b2, endMinutes: copy.startMinutes });
+      } else if (b2.startMinutes < copy.endMinutes && b2.endMinutes > copy.endMinutes) {
+        carved.push({ ...b2, startMinutes: copy.endMinutes });
+      }
+    }
+    carved.push(copy);
+    nextBlocks[day] = carved.sort((a2, b2) => a2.startMinutes - b2.startMinutes);
   }
   return nextBlocks;
 }
 let syncChannel = null;
 try {
-  if (typeof BroadcastChannel !== "undefined") {
+  if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
     syncChannel = new BroadcastChannel("ha-schedule-sync-bus");
   }
 } catch {
@@ -951,7 +972,7 @@ function isForeignSchedule(scheduleItem) {
     }
   }
   if (totalBlocks === 0) return false;
-  return climateBlocks === 0;
+  return climateBlocks < totalBlocks;
 }
 async function findScheduleInList(list, entityId, hass) {
   if (!list || list.length === 0 || !entityId) return void 0;
@@ -1028,6 +1049,10 @@ function convertToHABlocks(blocksByDay) {
         ...block.originalData || {},
         hvac_mode: block.hvac_mode
       };
+      delete dataPayload.mode;
+      delete dataPayload.temperature;
+      delete dataPayload.target_temp_low;
+      delete dataPayload.target_temp_high;
       if (block.hvac_mode === HvacMode.HEAT_COOL) {
         dataPayload.heat_to = block.heat_to;
         dataPayload.cool_to = block.cool_to;

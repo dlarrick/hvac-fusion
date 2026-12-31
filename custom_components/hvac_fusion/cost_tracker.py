@@ -1071,6 +1071,10 @@ class CostTracker:
                             total_hp_hr += mmbtu_hr * hp_baseline_mmbtu
                             total_chosen_with_hp += chosen_hr
                             has_hp_baseline = True
+                    elif s_dir is not None and s_dir.action == HvacAction.OFF:
+                        # All heating emitters locked out or offline -> $0.00/hr actual spend
+                        has_chosen = True
+                        space_chosen_hr = 0.0
 
             if space_chosen_hr is not None:
                 space_entry: dict[str, float | None] = {

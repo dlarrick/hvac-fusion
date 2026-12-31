@@ -339,10 +339,32 @@ async def async_get_space_schedules(
                 }
             )
 
+        supports_cooling = bool(
+            getattr(ent, "_supports_cooling", True) if ent is not None else True
+        )
+        raw_hvac_modes = getattr(ent, "hvac_modes", None) if ent is not None else None
+        if raw_hvac_modes:
+            supported_hvac_modes = [
+                m.value if hasattr(m, "value") else str(m) for m in raw_hvac_modes
+            ]
+        else:
+            supported_hvac_modes = (
+                [
+                    HVACMode.HEAT_COOL.value,
+                    HVACMode.HEAT.value,
+                    HVACMode.COOL.value,
+                    HVACMode.OFF.value,
+                ]
+                if supports_cooling
+                else [HVACMode.HEAT.value, HVACMode.OFF.value]
+            )
+
         spaces_out.append(
             {
                 "space_id": s_id,
                 "space_name": s_name,
+                "supports_cooling": supports_cooling,
+                "supported_hvac_modes": supported_hvac_modes,
                 "active_preset": active_preset,
                 "schedules": schedules_list,
             }
@@ -534,6 +556,22 @@ async def async_update_space_schedule(
         )
     except ValueError as err:
         return {"error": str(err)}
+
+    # Reject cooling blocks on spaces whose thermostats do not support cooling
+    space_entities = getattr(manager, "space_entities", None) or {}
+    for owner_space_id, owner_space_name, _ in owners:
+        owner_ent = space_entities.get(owner_space_id)
+        if owner_ent is not None and not getattr(owner_ent, "_supports_cooling", True):
+            for day_name in updated_days:
+                for blk in normalized_week.get(day_name, []):
+                    blk_mode = (blk.get(CONF_DATA) or {}).get("hvac_mode")
+                    if blk_mode == HVACMode.COOL.value:
+                        return {
+                            "error": (
+                                f"Space '{owner_space_name}' ({owner_space_id}) does not support "
+                                f"cooling; cannot write hvac_mode='cool' on {day_name}."
+                            )
+                        }
 
     update_payload: dict[str, Any] = {
         CONF_NAME: existing_item.get(

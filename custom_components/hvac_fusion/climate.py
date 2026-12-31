@@ -27,6 +27,8 @@ from homeassistant.const import (
     CONF_UNIQUE_ID,
     STATE_OFF,
     STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
@@ -909,7 +911,10 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
             return
 
         state = self._manager.hass.states.get(sched_id)
-        if not state or state.state == STATE_OFF:
+        if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            # Schedule entity not loaded/ready yet (e.g. startup race); preserve restored state.
+            return
+        if state.state == STATE_OFF:
             # Schedule has an unconfigured gap -> space is turned OFF
             self._attr_hvac_mode = HVACMode.OFF
             self._clear_rapid_recovery_state()
@@ -1095,6 +1100,11 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Handle manual setpoint adjustments (switches to manual preset)."""
         self._attr_preset_mode = PRESET_MANUAL
+        # Manual setpoint edits already reflect the displayed (boosted) target; clear active boost
+        # so the boost offset does not double-stack on top of the new manual setpoint.
+        self._boost_start_time = None
+        self._boost_end_time = None
+        self._boost_delta_f = 0.0
 
         if ATTR_TARGET_TEMP_LOW in kwargs:
             self._target_temp_low = float(kwargs[ATTR_TARGET_TEMP_LOW])
@@ -1129,6 +1139,10 @@ class HvacFusionSpaceClimate(ClimateEntity, RestoreEntity):
         self._attr_hvac_mode = hvac_mode
         if hvac_mode in (HVACMode.OFF, HVACMode.COOL):
             self._clear_rapid_recovery_state()
+        if hvac_mode == HVACMode.OFF:
+            self._boost_start_time = None
+            self._boost_end_time = None
+            self._boost_delta_f = 0.0
         self.async_write_ha_state()
         await self._manager.async_evaluate()
 

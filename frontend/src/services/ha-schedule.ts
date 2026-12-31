@@ -14,7 +14,7 @@ import { minutesToTimeString, timeStringToMinutes } from '../utils/time';
 // Global broadcast channel & window event bus for synchronizing schedule cards
 let syncChannel: BroadcastChannel | null = null;
 try {
-  if (typeof BroadcastChannel !== 'undefined') {
+  if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
     syncChannel = new BroadcastChannel('ha-schedule-sync-bus');
   }
 } catch {
@@ -200,8 +200,8 @@ export function isForeignSchedule(scheduleItem: HAScheduleItem | undefined): boo
   // A brand new, 100% blank schedule has 0 blocks and is NOT foreign (fully editable)
   if (totalBlocks === 0) return false;
 
-  // Has entries, but none of them contain climate/HVAC payloads -> foreign
-  return climateBlocks === 0;
+  // Has entries, and at least one lacks climate/HVAC payload -> foreign (matches Python schedule_io.py)
+  return climateBlocks < totalBlocks;
 }
 
 export async function findScheduleInList(
@@ -311,6 +311,11 @@ export function convertToHABlocks(
         ...(block.originalData || {}),
         hvac_mode: block.hvac_mode
       };
+      // Strip legacy aliases so stale keys cannot contradict canonical hvac_mode/heat_to/cool_to
+      delete dataPayload.mode;
+      delete dataPayload.temperature;
+      delete dataPayload.target_temp_low;
+      delete dataPayload.target_temp_high;
 
       if (block.hvac_mode === HvacMode.HEAT_COOL) {
         dataPayload.heat_to = block.heat_to;

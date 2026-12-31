@@ -1,6 +1,6 @@
 {
   "name": "hvac-fusion-cards",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Home Assistant Lovelace card suite for HVAC Fusion (7-day schedule calendar and 1-day space preset timeline)",
   "main": "dist/hvac-fusion-cards.js",
   "type": "module",
@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build && mkdir -p ../custom_components/hvac_fusion/frontend && cp dist/hvac-fusion-cards.js ../custom_components/hvac_fusion/frontend/hvac-fusion-cards.js",
     "typecheck": "tsc --noEmit",
+    "test": "esbuild tests/*.test.ts --bundle --platform=node --format=esm --outdir=dist/tests && node --test dist/tests/*.test.js",
     "build:watch": "vite build --watch",
     "preview": "vite preview"
   },

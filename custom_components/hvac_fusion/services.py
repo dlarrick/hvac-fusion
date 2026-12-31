@@ -167,9 +167,23 @@ def async_register_services(
         feeling = str(
             call.data.get("feeling", ComfortBoostFeeling.TOO_COLD.value)
         ).lower()
-        delta_f = float(call.data.get("delta_f", 2.0))
-        duration_minutes = int(call.data.get("duration_minutes", 120))
-        decay = bool(call.data.get("decay", True))
+        raw_delta = call.data.get("delta_f", 2.0)
+        raw_duration = call.data.get("duration_minutes", 120)
+        if isinstance(raw_delta, bool):
+            raise ServiceValidationError("delta_f must be a number.")
+        try:
+            delta_f = float(raw_delta)
+        except (ValueError, TypeError) as err:
+            raise ServiceValidationError(f"Invalid delta_f: {raw_delta!r}") from err
+        if isinstance(raw_duration, bool):
+            raise ServiceValidationError("duration_minutes must be an integer.")
+        try:
+            duration_minutes = int(raw_duration)
+        except (ValueError, TypeError) as err:
+            raise ServiceValidationError(
+                f"Invalid duration_minutes: {raw_duration!r}"
+            ) from err
+        decay = _parse_bool(call.data.get("decay", True), default=True)
         manager = resolve_manager(hass)
         if not manager:
             return
